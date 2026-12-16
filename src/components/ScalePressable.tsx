@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import {
   Pressable,
   type GestureResponderEvent,
@@ -52,26 +52,35 @@ export const ScalePressable = React.memo(function ScalePressable({
     transform: [{ scale: scale.value }],
   }));
 
-  const handlePressIn = (ev: GestureResponderEvent) => {
-    if (!disabled) {
-      scale.value = withSpring(targetScale, PRESS_SPRING_CONFIG);
-    }
-    onPressIn?.(ev);
-  };
+  const handlePressIn = useCallback(
+    (ev: GestureResponderEvent) => {
+      if (!disabled) {
+        scale.value = withSpring(targetScale, PRESS_SPRING_CONFIG);
+      }
+      onPressIn?.(ev);
+    },
+    [disabled, onPressIn, scale, targetScale],
+  );
 
-  const handlePressOut = (ev: GestureResponderEvent) => {
-    scale.value = withSpring(1, PRESS_SPRING_CONFIG);
-    onPressOut?.(ev);
-  };
+  const handlePressOut = useCallback(
+    (ev: GestureResponderEvent) => {
+      scale.value = withSpring(1, PRESS_SPRING_CONFIG);
+      onPressOut?.(ev);
+    },
+    [onPressOut, scale],
+  );
 
-  const handlePress = (ev: GestureResponderEvent) => {
-    if (!disabled) {
-      if (haptic === 'light') hapticLight();
-      else if (haptic === 'medium') hapticMedium();
-      else if (haptic === 'success') hapticSuccess();
-    }
-    onPress?.(ev);
-  };
+  const handlePress = useCallback(
+    (ev: GestureResponderEvent) => {
+      if (!disabled) {
+        if (haptic === 'light') hapticLight();
+        else if (haptic === 'medium') hapticMedium();
+        else if (haptic === 'success') hapticSuccess();
+      }
+      onPress?.(ev);
+    },
+    [disabled, haptic, onPress],
+  );
 
   return (
     <AnimatedPressable

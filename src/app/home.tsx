@@ -1,4 +1,4 @@
-import React, { startTransition, useState, useEffect, useCallback, useMemo, useRef, useContext, useSyncExternalStore } from 'react';
+import React, { startTransition, useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { Animated, AppState, BackHandler, InteractionManager, Keyboard, PanResponder, ScrollView, View, Text, StyleSheet, FlatList, ActivityIndicator, TextInput, Platform, Pressable, UIManager, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector, type NativeGesture } from 'react-native-gesture-handler';
 import { AccentBarRefreshIndicator, useJellyPullToRefresh } from '../components/JellyPullToRefresh';
@@ -216,102 +216,6 @@ const FerrisAnimatedFlatList = Reanimated.createAnimatedComponent(
   FlatList,
 ) as unknown as typeof FlatList;
 
-interface HomeCellLayoutContextValue {
-  cellY: SharedValue<number>;
-  cellH: SharedValue<number>;
-  cellIndex: SharedValue<number>;
-}
-
-const HomeCellLayoutContext = React.createContext<HomeCellLayoutContextValue | null>(null);
-
-const FerrisHomeCellRenderer = React.memo(function FerrisHomeCellRenderer({
-  children,
-  onLayout,
-  index,
-  ...props
-}: any) {
-  const cellY = useSharedValue(-1);
-  const cellH = useSharedValue(0);
-  const cellIndex = useSharedValue(-1);
-  const ctxValue = useMemo(() => ({ cellY, cellH, cellIndex }), [cellY, cellH, cellIndex]);
-
-  return (
-    <HomeCellLayoutContext.Provider value={ctxValue}>
-      <View
-        {...props}
-        onLayout={(ev) => {
-          const { y, height } = ev.nativeEvent.layout;
-          cellY.value = y;
-          cellH.value = height;
-          cellIndex.value = typeof index === 'number' ? index : -1;
-          onLayout?.(ev);
-        }}
-      >
-        {children}
-      </View>
-    </HomeCellLayoutContext.Provider>
-  );
-});
-
-const ESTIMATED_MENU_CARD_HEIGHT = 96;
-
-const FerrisMenuCard = React.memo(function FerrisMenuCard({
-  index,
-  scrollYVal,
-  viewportHeightVal,
-  headerClampVal,
-  totalHeaderHeight,
-  safeBottom,
-  reduceMotion,
-  children,
-}: {
-  index: number;
-  scrollYVal: SharedValue<number>;
-  viewportHeightVal: SharedValue<number>;
-  headerClampVal: SharedValue<number>;
-  totalHeaderHeight: number;
-  safeBottom: number;
-  reduceMotion: boolean;
-  children: React.ReactNode;
-}) {
-  const cellLayout = useContext(HomeCellLayoutContext);
-  const ferrisStyle = useAnimatedStyle(() => {
-    const flatListH = viewportHeightVal.value;
-    if (reduceMotion || flatListH <= 0) {
-      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
-    }
-    const hasMeasuredCell =
-      cellLayout &&
-      cellLayout.cellY.value >= 0 &&
-      cellLayout.cellIndex.value === index;
-    const exactCardH =
-      hasMeasuredCell && cellLayout.cellH.value > 12
-        ? cellLayout.cellH.value - 10
-        : ESTIMATED_MENU_CARD_HEIGHT;
-    const cardCenterY = hasMeasuredCell
-      ? cellLayout.cellY.value + exactCardH * 0.5 - scrollYVal.value
-      : totalHeaderHeight + 10 + index * (ESTIMATED_MENU_CARD_HEIGHT + 10) + ESTIMATED_MENU_CARD_HEIGHT * 0.5 - scrollYVal.value;
-    const visibleTop = Math.max(10, totalHeaderHeight - headerClampVal.value);
-    const visibleBottom = Math.max(visibleTop + 120, flatListH - (safeBottom + 76));
-    const viewCenter = (visibleTop + visibleBottom) * 0.5;
-    const halfSpan = Math.max(120, (visibleBottom - visibleTop) * 0.5);
-    const norm = Math.min(1, Math.abs(cardCenterY - viewCenter) / halfSpan);
-    if (norm <= 0.65) {
-      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
-    }
-    const edge = (norm - 0.65) / 0.35;
-    const scale = interpolate(edge, [0, 1], [1, 0.90], Extrapolation.CLAMP);
-    const opacity = interpolate(edge, [0, 1], [1, 0.72], Extrapolation.CLAMP);
-    const ty = (cardCenterY < viewCenter ? -1 : 1) * edge * edge * 5;
-    return {
-      opacity,
-      transform: [{ scale }, { translateY: ty }],
-    };
-  });
-
-  return <Reanimated.View style={ferrisStyle}>{children}</Reanimated.View>;
-});
-
 const EMPTY_LIST_ITEMS: any[] = [];
 
 const HomeMenuCard = React.memo(function HomeMenuCard({
@@ -328,10 +232,18 @@ const HomeMenuCard = React.memo(function HomeMenuCard({
   const stockTheme = showStockStrip ? getStockStripTheme(item.stockQty, isDark) : null;
   const imageSource = useMemo(() => (item.img ? { uri: item.img } : undefined), [item.img]);
 
-  const handleStarPress = () => {
+  const handleStarPress = useCallback(() => {
     hapticLight();
     onToggleFavorite(item.ides || '');
-  };
+  }, [item.ides, onToggleFavorite]);
+
+  const handleRemovePress = useCallback(() => {
+    onRemoveFromCart(item);
+  }, [item, onRemoveFromCart]);
+
+  const handleAddPress = useCallback(() => {
+    onAddToCart(item);
+  }, [item, onAddToCart]);
 
   return (
     <View style={styles.card}>
@@ -387,11 +299,11 @@ const HomeMenuCard = React.memo(function HomeMenuCard({
             <Text style={styles.outOfStockText}>Out of Stock</Text>
           ) : qty > 0 ? (
             <View style={styles.qtyContainer}>
-              <ScalePressable style={styles.qtyBtn} haptic="light" onPress={() => onRemoveFromCart(item)}>
+              <ScalePressable style={styles.qtyBtn} haptic="light" onPress={handleRemovePress}>
                 <Text style={styles.qtyText}>-</Text>
               </ScalePressable>
               <Text style={[styles.qtyValue, { marginHorizontal: 3 }]}>{qty}</Text>
-              <ScalePressable style={styles.qtyBtn} haptic="light" onPress={() => onAddToCart(item)}>
+              <ScalePressable style={styles.qtyBtn} haptic="light" onPress={handleAddPress}>
                 <Text style={styles.qtyText}>+</Text>
               </ScalePressable>
             </View>
@@ -399,7 +311,7 @@ const HomeMenuCard = React.memo(function HomeMenuCard({
             <ScalePressable
               style={styles.addButton}
               haptic="light"
-              onPress={() => onAddToCart(item)}
+              onPress={handleAddPress}
             >
               <Text style={styles.addText}>ADD</Text>
             </ScalePressable>
@@ -876,51 +788,38 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
     [cart, favoritesSet, isDark],
   );
 
+  const handleListRef = useCallback(
+    (el: FlatList<any> | null) => {
+      registerListRef(slotId, el);
+    },
+    [registerListRef, slotId],
+  );
+
   const renderPageItem = useCallback(
-    ({ item, index }: { item: any; index: number }) => {
+    ({ item }: { item: any }) => {
       const qty = cart[item.pid]?.quantity || 0;
       const isFav = isFavoriteItem(item, favoritesSet);
       return (
-        <FerrisMenuCard
-          index={index}
-          scrollYVal={pageScrollY}
-          viewportHeightVal={listHeightVal}
-          headerClampVal={headerClampVal}
-          totalHeaderHeight={totalHeaderHeight}
-          safeBottom={safeBottom}
-          reduceMotion={reduceMotion}
-        >
-          <HomeMenuCard
-            item={item}
-            qty={qty}
-            isFav={isFav}
-            isDark={isDark}
-            styles={styles}
-            onToggleFavorite={onToggleFavorite}
-            onAddToCart={onAddToCart}
-            onRemoveFromCart={onRemoveFromCart}
-          />
-        </FerrisMenuCard>
+        <HomeMenuCard
+          item={item}
+          qty={qty}
+          isFav={isFav}
+          isDark={isDark}
+          styles={styles}
+          onToggleFavorite={onToggleFavorite}
+          onAddToCart={onAddToCart}
+          onRemoveFromCart={onRemoveFromCart}
+        />
       );
     },
     [
       cart,
-      colors.accent,
-      colors.textSecondary,
       favoritesSet,
-          headerClampVal,
       isDark,
-      listHeightVal,
       onAddToCart,
-              onRemoveFromCart,
-                  onToggleFavorite,
-      page.closed,
-      pageScrollY,
-      reduceMotion,
-      safeBottom,
-      slotId,
-              styles,
-      totalHeaderHeight,
+      onRemoveFromCart,
+      onToggleFavorite,
+      styles,
     ],
   );
 
@@ -930,15 +829,14 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
         <Reanimated.View style={[{ flex: 1 }, contentRevealStyle]}>
         <GestureDetector gesture={nativeScrollGesture}>
         <FerrisAnimatedFlatList
-          ref={(el: any) => registerListRef(slotId, el)}
+          ref={handleListRef}
           style={{ flex: 1 }}
           data={pageDisplayItems}
           extraData={listExtraData}
-          CellRendererComponent={FerrisHomeCellRenderer}
           keyExtractor={(item, index) => String(item.pid || item.meitid || item.ides || item.name || `row_${index}`)}
           renderItem={renderPageItem}
           onScroll={onPageScroll}
-          scrollEventThrottle={16}
+          scrollEventThrottle={8}
           onContentSizeChange={(_, h) => {
             if (isActivePage) {
               onActiveContentSizeChange(Math.round(h));
@@ -946,11 +844,11 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
           }}
           bounces={false}
           overScrollMode="never"
-          removeClippedSubviews={Platform.OS === 'android'}
-          initialNumToRender={7}
-          maxToRenderPerBatch={6}
-          updateCellsBatchingPeriod={40}
-          windowSize={5}
+          removeClippedSubviews={false}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          updateCellsBatchingPeriod={16}
+          windowSize={7}
           ListHeaderComponent={
             <View>
               {!isPageLoading && !page.closed && page.showReorderSuggestion && page.lastOrder && page.reorderEval && page.reorderEval.status !== 'out-of-stock' && (
@@ -3065,6 +2963,26 @@ export default function HomeScreen() {
     slotPurchaseStats,
   ]);
 
+  const renderSearchItem = useCallback(
+    ({ item }: { item: any }) => {
+      const qty = cart[item.pid]?.quantity || 0;
+      const isFav = isFavoriteItem(item, favoritesSet);
+      return (
+        <HomeMenuCard
+          item={item}
+          qty={qty}
+          isFav={isFav}
+          isDark={isDark}
+          styles={styles}
+          onToggleFavorite={handleToggleFavorite}
+          onAddToCart={addToCart}
+          onRemoveFromCart={removeFromCart}
+        />
+      );
+    },
+    [addToCart, cart, favoritesSet, handleToggleFavorite, isDark, removeFromCart, styles],
+  );
+
   useEffect(() => {
     if (!committedSlotId) return;
     const prevSlot = prevCommittedSlotRef.current;
@@ -3339,7 +3257,7 @@ export default function HomeScreen() {
               nestedScrollEnabled
               showsHorizontalScrollIndicator={false}
               bounces={false}
-              scrollEventThrottle={16}
+              scrollEventThrottle={8}
               onScroll={onSlotPagerScroll}
               onScrollBeginDrag={() => {
                 isUserDraggingSlotPagerRef.current = true;
@@ -3463,22 +3381,7 @@ export default function HomeScreen() {
                     <Text style={styles.emptyText}>No matching items found</Text>
                   </View>
                 }
-                renderItem={({ item }) => {
-                  const qty = cart[item.pid]?.quantity || 0;
-                  const isFav = isFavoriteItem(item, favoritesSet);
-                  return (
-                    <HomeMenuCard
-                      item={item}
-                      qty={qty}
-                      isFav={isFav}
-                      isDark={isDark}
-                      styles={styles}
-                                          onToggleFavorite={handleToggleFavorite}
-                      onAddToCart={addToCart}
-                      onRemoveFromCart={removeFromCart}
-                        />
-                  );
-                }}
+                renderItem={renderSearchItem}
               />
             ) : null}
           </Reanimated.View>
