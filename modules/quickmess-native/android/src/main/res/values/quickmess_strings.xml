@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_latest_qr_short">Latest QR</string>
+    <string name="shortcut_latest_qr_long">Open Latest Order QR</string>
+    <string name="shortcut_cart_short">Cart</string>
+    <string name="shortcut_cart_long">Open Cart</string>
+    <string name="widget_quickmess_description">Shows your daily mess allowance, wallet balance, and current meal slot status with quick QR access.</string>
+</resources>

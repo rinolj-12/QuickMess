@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.rinol.quickmess.nativeapp'
+version = '1.0.0'
+
+android {
+  namespace "com.rinol.quickmess.nativeapp"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  compileOnly('com.facebook.react:react-android') {
+    transitive = false
+  }
+}

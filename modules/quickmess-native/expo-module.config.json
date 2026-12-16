@@ -1,0 +1,9 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": [
+      "com.rinol.quickmess.nativeapp.QuickMessNativeModule",
+      "com.rinol.quickmess.nativeapp.QuickMessHapticsModule"
+    ]
+  }
+}
