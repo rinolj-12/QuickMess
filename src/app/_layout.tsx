@@ -13,6 +13,9 @@ import { ThemedDialogProvider } from '../components/ThemedDialogProvider';
 import { ScalePressable } from '../components/ScalePressable';
 import { hapticTap, prewarmHapticsPref } from '../utils/haptics';
 import { loadSessionAsync, getSession } from '../utils/api';
+import { installGlobalCrashHandler } from '../utils/diagnostics';
+
+installGlobalCrashHandler();
 
 if (Platform.OS !== 'web') {
   void SplashScreen.preventAutoHideAsync().catch(() => {});

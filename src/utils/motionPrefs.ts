@@ -3,6 +3,9 @@ import { AccessibilityInfo } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const REDUCE_MOTION_STORAGE_KEY = 'quickmess_reduce_motion_v1';
+export const VISUAL_EFFECTS_STORAGE_KEY = 'quickmess_visual_effects_v1';
+
+export type VisualEffectsMode = 'full' | 'balanced';
 
 // null = follow system AccessibilityInfo setting
 type MotionPrefValue = boolean | null;
@@ -108,6 +111,94 @@ export function useReduceMotionControl(): [boolean, (next: boolean) => Promise<v
   const update = async (next: boolean) => {
     setVal(next);
     await setReduceMotionPref(next);
+  };
+
+  return [val, update];
+}
+
+// ── Visual Effects Tier ('full' | 'balanced') ───────────────────────────────
+
+let visualEffectsCache: VisualEffectsMode = 'full';
+let visualEffectsLoaded = false;
+const visualEffectsListeners = new Set<() => void>();
+
+function notifyVisualEffects(): void {
+  for (const fn of visualEffectsListeners) {
+    fn();
+  }
+}
+
+export async function loadVisualEffectsPref(): Promise<VisualEffectsMode> {
+  try {
+    const raw = await AsyncStorage.getItem(VISUAL_EFFECTS_STORAGE_KEY);
+    visualEffectsCache = raw === 'balanced' ? 'balanced' : 'full';
+  } catch {
+    visualEffectsCache = 'full';
+  } finally {
+    visualEffectsLoaded = true;
+    notifyVisualEffects();
+  }
+  return visualEffectsCache;
+}
+
+export async function setVisualEffectsPref(mode: VisualEffectsMode): Promise<void> {
+  visualEffectsCache = mode;
+  visualEffectsLoaded = true;
+  notifyVisualEffects();
+  try {
+    await AsyncStorage.setItem(VISUAL_EFFECTS_STORAGE_KEY, mode);
+  } catch {
+    // Non-fatal
+  }
+}
+
+export function getVisualEffectsPref(): VisualEffectsMode {
+  return visualEffectsCache;
+}
+
+export function subscribeVisualEffects(listener: () => void): () => void {
+  visualEffectsListeners.add(listener);
+  return () => {
+    visualEffectsListeners.delete(listener);
+  };
+}
+
+function ensureVisualEffectsLoaded(): void {
+  if (!visualEffectsLoaded) {
+    visualEffectsLoaded = true;
+    void loadVisualEffectsPref();
+  }
+}
+
+/**
+ * Reactive hook returning 'full' or 'balanced' for the adaptive visual effects tier.
+ */
+export function useVisualEffects(): VisualEffectsMode {
+  ensureVisualEffectsLoaded();
+  return useSyncExternalStore(
+    subscribeVisualEffects,
+    getVisualEffectsPref,
+    getVisualEffectsPref,
+  );
+}
+
+/**
+ * Convenience hook for the Settings screen Visual Effects control.
+ */
+export function useVisualEffectsControl(): [
+  VisualEffectsMode,
+  (next: VisualEffectsMode) => Promise<void>,
+] {
+  const current = useVisualEffects();
+  const [val, setVal] = useState<VisualEffectsMode>(current);
+
+  useEffect(() => {
+    setVal(current);
+  }, [current]);
+
+  const update = async (next: VisualEffectsMode) => {
+    setVal(next);
+    await setVisualEffectsPref(next);
   };
 
   return [val, update];

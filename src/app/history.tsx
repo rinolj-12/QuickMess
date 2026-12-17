@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -53,13 +53,112 @@ import { QrPassModal } from '../components/QrPassModal';
 import { AnimatedModalShell } from '../components/AnimatedModalShell';
 import { useThemedDialog } from '../components/ThemedDialogProvider';
 import { ShimmerSkeleton } from '../components/ShimmerSkeleton';
-import { useReduceMotion } from '../utils/motionPrefs';
+import { useReduceMotion, useVisualEffects } from '../utils/motionPrefs';
 import Svg, { Defs, Line, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { ScalePressable } from '../components/ScalePressable';
 
 const FerrisAnimatedFlatList = Reanimated.createAnimatedComponent(
   FlatList,
 ) as unknown as typeof FlatList;
+
+interface CellLayoutContextValue {
+  cellY: SharedValue<number>;
+  cellH: SharedValue<number>;
+  cellIndex: SharedValue<number>;
+}
+
+const CellLayoutContext = React.createContext<CellLayoutContextValue | null>(null);
+
+const FerrisCellRenderer = React.memo(function FerrisCellRenderer({
+  children,
+  onLayout,
+  index,
+  ...props
+}: any) {
+  const cellY = useSharedValue(-1);
+  const cellH = useSharedValue(0);
+  const cellIndex = useSharedValue(-1);
+  const ctxValue = useMemo(() => ({ cellY, cellH, cellIndex }), [cellY, cellH, cellIndex]);
+
+  return (
+    <CellLayoutContext.Provider value={ctxValue}>
+      <View
+        {...props}
+        onLayout={(ev) => {
+          const { y, height } = ev.nativeEvent.layout;
+          cellY.value = y;
+          cellH.value = height;
+          cellIndex.value = typeof index === 'number' ? index : -1;
+          onLayout?.(ev);
+        }}
+      >
+        {children}
+      </View>
+    </CellLayoutContext.Provider>
+  );
+});
+
+const ESTIMATED_ORDER_CARD_HEIGHT = 112;
+
+const FerrisOrderCard = React.memo(function FerrisOrderCard({
+  index,
+  scrollYVal,
+  viewportHeightVal,
+  ferrisEnabledVal,
+  reduceMotion,
+  estimatedHeight = ESTIMATED_ORDER_CARD_HEIGHT,
+  children,
+}: {
+  index: number;
+  scrollYVal: SharedValue<number>;
+  viewportHeightVal: SharedValue<number>;
+  ferrisEnabledVal: SharedValue<boolean>;
+  reduceMotion: boolean;
+  estimatedHeight?: number;
+  children: React.ReactNode;
+}) {
+  const cellLayout = useContext(CellLayoutContext);
+  const ferrisStyle = useAnimatedStyle(() => {
+    const flatListH = viewportHeightVal.value;
+    if (reduceMotion || !ferrisEnabledVal.value || flatListH <= 0) {
+      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
+    }
+    const hasMeasuredCell =
+      cellLayout &&
+      cellLayout.cellY.value >= 0 &&
+      cellLayout.cellIndex.value === index;
+    const exactCardH =
+      hasMeasuredCell && cellLayout.cellH.value > 12
+        ? cellLayout.cellH.value - 10
+        : estimatedHeight;
+    const cellY = hasMeasuredCell
+      ? cellLayout.cellY.value
+      : 10 + index * (estimatedHeight + 10);
+    const scrollY = scrollYVal.value;
+    if (cellY + exactCardH < scrollY - 40 || cellY > scrollY + flatListH + 40) {
+      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
+    }
+    const cardCenterY = cellY + exactCardH * 0.5 - scrollY;
+    const visibleTop = 10;
+    const visibleBottom = Math.max(visibleTop + 120, flatListH - 16);
+    const viewCenter = (visibleTop + visibleBottom) * 0.5;
+    const halfSpan = Math.max(120, (visibleBottom - visibleTop) * 0.5);
+    const norm = Math.min(1, Math.abs(cardCenterY - viewCenter) / halfSpan);
+    if (norm <= 0.65) {
+      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
+    }
+    const edge = (norm - 0.65) / 0.35;
+    const scale = interpolate(edge, [0, 1], [1, 0.90], Extrapolation.CLAMP);
+    const opacity = interpolate(edge, [0, 1], [1, 0.72], Extrapolation.CLAMP);
+    const ty = (cardCenterY < viewCenter ? -1 : 1) * edge * edge * 5;
+    return {
+      opacity,
+      transform: [{ scale }, { translateY: ty }],
+    };
+  });
+
+  return <Reanimated.View style={ferrisStyle}>{children}</Reanimated.View>;
+});
 
 const MAX_ITEM_SUMMARY_HYDRATIONS = 45;
 
@@ -566,8 +665,11 @@ export default function HistoryScreen() {
   const navigation = useNavigation();
   const isScreenReadyVal = useSharedValue(false);
   const reduceMotion = useReduceMotion();
+  const visualEffects = useVisualEffects();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const viewportHeightVal = useSharedValue(Math.max(520, (windowHeight || 780) - 160));
+  const activeFerrisEnabledVal = useSharedValue(true);
+  const historyFerrisEnabledVal = useSharedValue(true);
   const [activeTab, setActiveTab] = useState<OrdersTab>(() => {
     if (initialSnapshot.loaded && initialSnapshot.orders.length > 0) {
       const syncedNow = getSyncedUtcDate();
@@ -796,6 +898,11 @@ export default function HistoryScreen() {
     });
     return rows;
   }, [historySections]);
+
+  useEffect(() => {
+    activeFerrisEnabledVal.value = !reduceMotion && visualEffects === 'full' && activeOrders.length >= 4;
+    historyFerrisEnabledVal.value = !reduceMotion && visualEffects === 'full' && historyOrders.length >= 4;
+  }, [activeFerrisEnabledVal, activeOrders.length, historyFerrisEnabledVal, historyOrders.length, reduceMotion, visualEffects]);
 
   useEffect(() => {
     if (windowHeight > 0) {
@@ -1072,29 +1179,40 @@ export default function HistoryScreen() {
 
   const renderActiveItem = useCallback(
     ({ item, index }: { item: HistoryOrderItem; index: number }) => (
-      <JellyPullItem
+      <FerrisOrderCard
         index={index}
-        pullDistance={activePullDistance}
+        scrollYVal={activeScrollY}
+        viewportHeightVal={viewportHeightVal}
+        ferrisEnabledVal={activeFerrisEnabledVal}
         reduceMotion={reduceMotion}
+        estimatedHeight={132}
       >
-        <ActiveTicketCard
-          item={item}
-          summaryText={itemSummaries[item.orderId] || shortOrderFallback(item.orderId)}
-          isDark={isDark}
-          colors={colors}
-          styles={styles}
-          loadingDetails={loadingOrderDetails === item.orderId}
-          loadingQr={loadingQR === item.orderId}
-          isPagerScrollingVal={isPagerScrolling}
-          isActiveTabFocusedVal={isActiveTabFocused}
-          isScreenReadyVal={isScreenReadyVal}
-          onShowDetails={handleShowDetailsPress}
-          onShowQr={handleShowQrPress}
-        />
-      </JellyPullItem>
+        <JellyPullItem
+          index={index}
+          pullDistance={activePullDistance}
+          reduceMotion={reduceMotion}
+        >
+          <ActiveTicketCard
+            item={item}
+            summaryText={itemSummaries[item.orderId] || shortOrderFallback(item.orderId)}
+            isDark={isDark}
+            colors={colors}
+            styles={styles}
+            loadingDetails={loadingOrderDetails === item.orderId}
+            loadingQr={loadingQR === item.orderId}
+            isPagerScrollingVal={isPagerScrolling}
+            isActiveTabFocusedVal={isActiveTabFocused}
+            isScreenReadyVal={isScreenReadyVal}
+            onShowDetails={handleShowDetailsPress}
+            onShowQr={handleShowQrPress}
+          />
+        </JellyPullItem>
+      </FerrisOrderCard>
     ),
     [
+      activeFerrisEnabledVal,
       activePullDistance,
+      activeScrollY,
       colors,
       handleShowDetailsPress,
       handleShowQrPress,
@@ -1107,11 +1225,12 @@ export default function HistoryScreen() {
       loadingQR,
       reduceMotion,
       styles,
+      viewportHeightVal,
     ],
   );
 
   const renderHistoryRow = useCallback(
-    ({ item: row }: { item: HistoryRow }) => {
+    ({ item: row, index }: { item: HistoryRow; index: number }) => {
       if (row.type === 'header') {
         return (
           <JellyPullItem
@@ -1130,37 +1249,49 @@ export default function HistoryScreen() {
         );
       }
       return (
-        <JellyPullItem
-          index={row.cardIdx}
-          pullDistance={historyPullDistance}
+        <FerrisOrderCard
+          index={index}
+          scrollYVal={historyScrollY}
+          viewportHeightVal={viewportHeightVal}
+          ferrisEnabledVal={historyFerrisEnabledVal}
           reduceMotion={reduceMotion}
+          estimatedHeight={96}
         >
-          <View style={styles.timelineOrderRow}>
-            <View style={styles.timelineRailCol} pointerEvents="none">
-              <View style={[styles.timelineCapsule, { backgroundColor: row.slotColor }]} />
+          <JellyPullItem
+            index={row.cardIdx}
+            pullDistance={historyPullDistance}
+            reduceMotion={reduceMotion}
+          >
+            <View style={styles.timelineOrderRow}>
+              <View style={styles.timelineRailCol} pointerEvents="none">
+                <View style={[styles.timelineCapsule, { backgroundColor: row.slotColor }]} />
+              </View>
+              <View style={styles.timelineCardWrap}>
+                <HistoryCompactCard
+                  item={row.item}
+                  summaryText={itemSummaries[row.item.orderId] || shortOrderFallback(row.item.orderId)}
+                  colors={colors}
+                  styles={styles}
+                  loadingDetails={loadingOrderDetails === row.item.orderId}
+                  onShowDetails={handleShowDetailsPress}
+                />
+              </View>
             </View>
-            <View style={styles.timelineCardWrap}>
-              <HistoryCompactCard
-                item={row.item}
-                summaryText={itemSummaries[row.item.orderId] || shortOrderFallback(row.item.orderId)}
-                colors={colors}
-                styles={styles}
-                loadingDetails={loadingOrderDetails === row.item.orderId}
-                onShowDetails={handleShowDetailsPress}
-              />
-            </View>
-          </View>
-        </JellyPullItem>
+          </JellyPullItem>
+        </FerrisOrderCard>
       );
     },
     [
       colors,
       handleShowDetailsPress,
+      historyFerrisEnabledVal,
       historyPullDistance,
+      historyScrollY,
       itemSummaries,
       loadingOrderDetails,
       reduceMotion,
       styles,
+      viewportHeightVal,
     ],
   );
 
@@ -1318,8 +1449,9 @@ export default function HistoryScreen() {
                   data={activeOrders}
                   keyExtractor={(item, idx) => `active_${item.orderId}_${idx}`}
                   renderItem={renderActiveItem}
+                  CellRendererComponent={FerrisCellRenderer}
                   onScroll={onActiveListScroll}
-                  scrollEventThrottle={8}
+                  scrollEventThrottle={16}
                   bounces={false}
                   overScrollMode="never"
                   removeClippedSubviews={false}
@@ -1362,8 +1494,9 @@ export default function HistoryScreen() {
                   data={historyRows}
                   keyExtractor={(row) => row.key}
                   renderItem={renderHistoryRow}
+                  CellRendererComponent={FerrisCellRenderer}
                   onScroll={onHistoryListScroll}
-                  scrollEventThrottle={8}
+                  scrollEventThrottle={16}
                   bounces={false}
                   overScrollMode="never"
                   removeClippedSubviews={false}

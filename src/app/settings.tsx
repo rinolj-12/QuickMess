@@ -29,6 +29,7 @@ import Animated, {
 import CustomSwitch from '../components/CustomSwitch';
 import { AnimatedModalShell } from '../components/AnimatedModalShell';
 import { AccountSwitcherSheet } from '../components/AccountSwitcherSheet';
+import { ReportIssueModal } from '../components/ReportIssueModal';
 import { useThemedDialog } from '../components/ThemedDialogProvider';
 import { demoStore, useDemoMode } from '../stores/demoStore';
 import {
@@ -53,6 +54,7 @@ import {
   type UpdateCheckResult,
 } from '../utils/updateChecker';
 import { exportBackupJson, validateAndRestoreBackup } from '../utils/backup';
+import { buildDiagnosticReport } from '../utils/diagnostics';
 import { HapticIntensitySlider } from '../components/HapticIntensitySlider';
 import {
   DEFAULT_HAPTICS_INTENSITY,
@@ -63,7 +65,11 @@ import {
   setHapticsEnabledPref,
   setHapticsIntensityPref,
 } from '../utils/haptics';
-import { useReduceMotionControl } from '../utils/motionPrefs';
+import {
+  useReduceMotionControl,
+  useVisualEffectsControl,
+  type VisualEffectsMode,
+} from '../utils/motionPrefs';
 import {
   addCustomFilterChip,
   DEFAULT_CUSTOM_FILTERS,
@@ -142,6 +148,7 @@ export default function SettingsScreen() {
   const [hapticsEnabled, setHapticsEnabled] = useState(true);
   const [hapticsIntensity, setHapticsIntensity] = useState(DEFAULT_HAPTICS_INTENSITY);
   const [reduceMotion, setReduceMotion] = useReduceMotionControl();
+  const [visualEffects, setVisualEffects] = useVisualEffectsControl();
 
   // Backup & Updates state
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -154,6 +161,8 @@ export default function SettingsScreen() {
   const [showBackupModal, setShowBackupModal] = useState(false);
   const [restoreJsonInput, setRestoreJsonInput] = useState('');
   const [backupBusy, setBackupBusy] = useState(false);
+  const [sharingDiag, setSharingDiag] = useState(false);
+  const [reportIssueVisible, setReportIssueVisible] = useState(false);
 
   // Home Filter Chips state
   const [customFilters, setCustomFilters] = useState<CustomFilterChip[]>(() => [
@@ -526,6 +535,27 @@ export default function SettingsScreen() {
     }
   };
 
+  const handleShareDiagnosticReport = async () => {
+    if (sharingDiag) return;
+    hapticTap();
+    setSharingDiag(true);
+    try {
+      const report = await buildDiagnosticReport();
+      await Share.share({
+        title: 'QuickMess Diagnostic Report',
+        message: report,
+      });
+    } catch {
+      showDialog({
+        title: 'Report Failed',
+        message: 'Could not generate or share diagnostic report.',
+        tone: 'danger',
+      });
+    } finally {
+      setSharingDiag(false);
+    }
+  };
+
   const handleRestoreBackup = async () => {
     if (backupBusy) return;
     setBackupBusy(true);
@@ -776,6 +806,55 @@ export default function SettingsScreen() {
               </ScalePressable>
             </View>
 
+            <Text style={styles.sectionHeader}>Diagnostics</Text>
+            <View style={styles.card}>
+              <ScalePressable
+                haptic="none"
+                style={styles.row}
+                onPress={() => {
+                  hapticTap();
+                  setReportIssueVisible(true);
+                }}
+                accessibilityLabel="Report crash or lag"
+              >
+                <View style={styles.rowIconBox}>
+                  <Ionicons name="speedometer-outline" size={18} color={colors.textSecondary} />
+                </View>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowTitle}>Report Crash or Lag</Text>
+                  <Text style={styles.rowSub} numberOfLines={1}>
+                    Send FPS telemetry &amp; sanitized logs to GitHub Issues
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+              </ScalePressable>
+
+              <View style={styles.divider} />
+
+              <ScalePressable
+                haptic="none"
+                style={styles.row}
+                onPress={() => void handleShareDiagnosticReport()}
+                disabled={sharingDiag}
+                accessibilityLabel="Copy or share diagnostic report"
+              >
+                <View style={styles.rowIconBox}>
+                  {sharingDiag ? (
+                    <ActivityIndicator size="small" color={colors.accent} />
+                  ) : (
+                    <Ionicons name="bug-outline" size={18} color={colors.textSecondary} />
+                  )}
+                </View>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowTitle}>Copy / Share Diagnostic Report</Text>
+                  <Text style={styles.rowSub} numberOfLines={1}>
+                    Sanitized device info &amp; recent crash logs (no credentials)
+                  </Text>
+                </View>
+                <Ionicons name="share-outline" size={18} color={colors.textMuted} />
+              </ScalePressable>
+            </View>
+
             <View style={styles.footer}>
               <Text style={styles.footerTitle}>QuickMess v{CURRENT_APP_VERSION}</Text>
               <Text style={styles.footerSub}>
@@ -932,6 +1011,53 @@ export default function SettingsScreen() {
                   }}
                   isDark={isDark}
                 />
+              </View>
+
+              <View style={styles.divider} />
+
+              <View style={styles.blockRow}>
+                <View style={styles.blockHeader}>
+                  <View style={styles.rowIconBox}>
+                    <Ionicons name="sparkles-outline" size={18} color={colors.textSecondary} />
+                  </View>
+                  <View style={styles.rowTextWrap}>
+                    <Text style={styles.rowTitle}>Visual Effects</Text>
+                    <Text style={styles.rowSub}>
+                      Balanced disables scroll-curve effects and heavy shadows for smoother 120Hz scrolling on mid-range phones.
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.themeSegment}>
+                  {(
+                    [
+                      { id: 'full', label: 'Full' },
+                      { id: 'balanced', label: 'Balanced' },
+                    ] as const satisfies readonly { id: VisualEffectsMode; label: string }[]
+                  ).map((opt) => {
+                    const active = visualEffects === opt.id;
+                    return (
+                      <ScalePressable
+                        haptic="none"
+                        key={opt.id}
+                        style={[styles.themeSegmentBtn, active && styles.themeSegmentBtnActive]}
+                        onPress={() => {
+                          hapticTap();
+                          void setVisualEffects(opt.id);
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.themeSegmentText,
+                            active && styles.themeSegmentTextActive,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {opt.label}
+                        </Text>
+                      </ScalePressable>
+                    );
+                  })}
+                </View>
               </View>
 
               <View style={styles.divider} />
@@ -1505,6 +1631,12 @@ export default function SettingsScreen() {
             const label = acct.name?.trim().split(/\s+/)[0] || acct.regNo || 'account';
             showAccountToast(`Switched to ${label}`);
           }}
+        />
+
+        <ReportIssueModal
+          visible={reportIssueVisible}
+          mode="sluggish"
+          onClose={() => setReportIssueVisible(false)}
         />
 
         {accountToastText ? (

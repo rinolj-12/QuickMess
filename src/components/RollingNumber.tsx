@@ -21,6 +21,7 @@ interface DigitColumnProps {
   duration: number;
   rollOnMount: boolean;
   replayTrigger: number;
+  resetKey?: string | number;
   reduceMotion: boolean;
   textStyle?: StyleProp<TextStyle>;
 }
@@ -32,14 +33,17 @@ const DigitColumn = React.memo(function DigitColumn({
   duration,
   rollOnMount,
   replayTrigger,
+  resetKey,
   reduceMotion,
   textStyle,
 }: DigitColumnProps) {
   const translateY = useSharedValue(rollOnMount && !reduceMotion ? 0 : -digit * cellHeight);
+  const prevResetKeyRef = useRef<string | number | undefined>(resetKey);
 
   useEffect(() => {
     const targetY = -digit * cellHeight;
-    if (reduceMotion) {
+    if (reduceMotion || prevResetKeyRef.current !== resetKey) {
+      prevResetKeyRef.current = resetKey;
       translateY.value = targetY;
       return;
     }
@@ -51,7 +55,7 @@ const DigitColumn = React.memo(function DigitColumn({
       easing: Easing.out(Easing.cubic),
     });
     translateY.value = delayMs > 0 ? withDelay(delayMs, anim) : anim;
-  }, [digit, cellHeight, delayMs, duration, reduceMotion, replayTrigger, translateY]);
+  }, [digit, cellHeight, delayMs, duration, reduceMotion, replayTrigger, resetKey, translateY]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY.value }],
@@ -89,6 +93,7 @@ export interface RollingNumberProps {
   mountDelayMs?: number;
   haptic?: boolean;
   suppressHapticRef?: React.MutableRefObject<boolean>;
+  resetKey?: string | number;
   textStyle?: StyleProp<TextStyle>;
   containerStyle?: StyleProp<ViewStyle>;
 }
@@ -106,6 +111,7 @@ export const RollingNumber = React.memo(function RollingNumber({
   mountDelayMs = 0,
   haptic = false,
   suppressHapticRef,
+  resetKey,
   textStyle,
   containerStyle,
 }: RollingNumberProps) {
@@ -186,6 +192,7 @@ export const RollingNumber = React.memo(function RollingNumber({
               duration={duration}
               rollOnMount={rollOnMount}
               replayTrigger={replayTrigger}
+              resetKey={resetKey}
               reduceMotion={reduceMotion}
               textStyle={charSafeStyle}
             />

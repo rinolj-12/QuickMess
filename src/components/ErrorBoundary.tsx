@@ -3,11 +3,20 @@ import {
   Appearance,
   Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import {
+  buildDiagnosticReport,
+  buildGitHubIssuePayload,
+  clearPendingCrash,
+  recordDiagnosticError,
+  savePendingCrash,
+} from '../utils/diagnostics';
+import { submitIssueReport } from '../utils/issueReporter';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -19,6 +28,9 @@ interface ErrorBoundaryState {
   error: Error | null;
   componentStack: string | null;
   showDetails: boolean;
+  sharingReport: boolean;
+  reportingToGitHub: boolean;
+  reportFeedback: string | null;
 }
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
@@ -29,6 +41,9 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       error: null,
       componentStack: null,
       showDetails: false,
+      sharingReport: false,
+      reportingToGitHub: false,
+      reportFeedback: null,
     };
   }
 
@@ -42,6 +57,16 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error('[ErrorBoundary] Uncaught render error:', error, info?.componentStack);
+    const combinedError = info?.componentStack
+      ? Object.assign(new Error(error?.message || String(error)), {
+          name: error?.name || 'Error',
+          stack: [error?.stack, `Component Stack:\n${info.componentStack}`]
+            .filter(Boolean)
+            .join('\n\n'),
+        })
+      : error;
+    void recordDiagnosticError('ErrorBoundary', combinedError);
+    void savePendingCrash('ErrorBoundary', combinedError);
     this.setState({
       componentStack: info?.componentStack ?? null,
     });
@@ -53,8 +78,58 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       error: null,
       componentStack: null,
       showDetails: false,
+      sharingReport: false,
+      reportingToGitHub: false,
+      reportFeedback: null,
     });
     this.props.onReset?.();
+  };
+
+  private handleReportToGitHub = async (): Promise<void> => {
+    if (this.state.reportingToGitHub) return;
+    this.setState({ reportingToGitHub: true, reportFeedback: null });
+    try {
+      const { error, componentStack } = this.state;
+      const summaryParts = [
+        error ? `${error.name || 'Error'}: ${error.message || 'Unknown error'}` : '',
+        error?.stack || '',
+        componentStack ? `Component Stack:\n${componentStack}` : '',
+      ].filter(Boolean);
+      const payload = await buildGitHubIssuePayload({
+        kind: 'crash',
+        crashSummary: summaryParts.join('\n\n'),
+      });
+      const result = await submitIssueReport(payload);
+      void clearPendingCrash();
+      this.setState({
+        reportFeedback:
+          result.mode === 'auto'
+            ? 'Crash report submitted to GitHub.'
+            : 'Opened GitHub Issues in your browser.',
+      });
+    } catch {
+      this.setState({
+        reportFeedback: 'Could not open GitHub. Try "Copy Crash Report" instead.',
+      });
+    } finally {
+      this.setState({ reportingToGitHub: false });
+    }
+  };
+
+  private handleShareCrashReport = async (): Promise<void> => {
+    if (this.state.sharingReport) return;
+    this.setState({ sharingReport: true });
+    try {
+      const report = await buildDiagnosticReport();
+      await Share.share({
+        title: 'QuickMess Crash Report',
+        message: report,
+      });
+    } catch {
+      // Non-fatal if share sheet is cancelled or unavailable
+    } finally {
+      this.setState({ sharingReport: false });
+    }
   };
 
   private toggleDetails = (): void => {
@@ -66,7 +141,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       return this.props.children;
     }
 
-    const { error, componentStack, showDetails } = this.state;
+    const {
+      error,
+      componentStack,
+      showDetails,
+      sharingReport,
+      reportingToGitHub,
+      reportFeedback,
+    } = this.state;
     const errorTitle = error?.name || 'UnexpectedError';
     const errorMessage = error?.message || 'An unexpected error occurred.';
     const stackPreview = (error?.stack || '').split('\n').slice(0, 8).join('\n');
@@ -94,6 +176,32 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           >
             <Text style={styles.primaryButtonText}>Restart / Return Home</Text>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.secondaryButton, { marginBottom: 8 }]}
+            onPress={() => void this.handleReportToGitHub()}
+            activeOpacity={0.8}
+            disabled={reportingToGitHub || sharingReport}
+          >
+            <Text style={styles.secondaryButtonText}>
+              {reportingToGitHub ? 'Opening GitHub…' : 'Report to GitHub'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.secondaryButton}
+            onPress={() => void this.handleShareCrashReport()}
+            activeOpacity={0.8}
+            disabled={sharingReport || reportingToGitHub}
+          >
+            <Text style={styles.secondaryButtonText}>
+              {sharingReport ? 'Preparing Report…' : 'Copy Crash Report'}
+            </Text>
+          </TouchableOpacity>
+
+          {reportFeedback ? (
+            <Text style={styles.feedbackText}>{reportFeedback}</Text>
+          ) : null}
 
           <TouchableOpacity
             style={styles.detailsToggle}
@@ -189,12 +297,33 @@ const getErrorBoundaryStyles = (isDark: boolean) =>
       paddingVertical: 14,
       borderRadius: 12,
       alignItems: 'center',
-      marginBottom: 12,
+      marginBottom: 10,
     },
     primaryButtonText: {
       color: '#FFFFFF',
       fontSize: 15,
       fontWeight: '800',
+    },
+    secondaryButton: {
+      width: '100%',
+      backgroundColor: isDark ? '#1A1A1D' : '#EAEAEF',
+      paddingVertical: 12,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 17, 19, 0.10)',
+      alignItems: 'center',
+      marginBottom: 12,
+    },
+    secondaryButtonText: {
+      color: isDark ? '#F5F5F7' : '#111113',
+      fontSize: 14,
+      fontWeight: '700',
+    },
+    feedbackText: {
+      color: isDark ? '#9A9AA0' : '#5C5C63',
+      fontSize: 12,
+      textAlign: 'center',
+      marginBottom: 8,
     },
     detailsToggle: {
       paddingVertical: 8,

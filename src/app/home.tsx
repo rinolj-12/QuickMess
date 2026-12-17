@@ -1,4 +1,4 @@
-import React, { startTransition, useState, useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { startTransition, useState, useEffect, useCallback, useMemo, useRef, useContext, useSyncExternalStore } from 'react';
 import { Animated, AppState, BackHandler, InteractionManager, Keyboard, PanResponder, ScrollView, View, Text, StyleSheet, FlatList, ActivityIndicator, TextInput, Platform, Pressable, UIManager, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector, type NativeGesture } from 'react-native-gesture-handler';
 import { AccentBarRefreshIndicator, useJellyPullToRefresh } from '../components/JellyPullToRefresh';
@@ -91,7 +91,7 @@ import { RollingNumber } from '../components/RollingNumber';
 import { ShimmerSkeleton } from '../components/ShimmerSkeleton';
 import { AnimatedModalShell } from '../components/AnimatedModalShell';
 import { useThemedDialog } from '../components/ThemedDialogProvider';
-import { useReduceMotion } from '../utils/motionPrefs';
+import { useReduceMotion, useVisualEffects } from '../utils/motionPrefs';
 import { ordersStore, useOrdersStore } from '../utils/ordersStore';
 import { walletStore } from '../utils/walletStore';
 import { DEMO_OPEN_SLOT_ID, isDemoMode, useDemoMode } from '../stores/demoStore';
@@ -110,7 +110,21 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Application from 'expo-application';
 import Svg, { Circle, Defs, LinearGradient as SvgLinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
-import { CURRENT_APP_VERSION } from '../utils/updateChecker';
+import {
+  checkForUpdates,
+  CURRENT_APP_VERSION,
+  getSkippedUpdateVersion,
+  markAutoUpdateCheckDone,
+  shouldRunAutoUpdateCheck,
+  type UpdateCheckResult,
+} from '../utils/updateChecker';
+import { UpdatePromptModal } from '../components/UpdatePromptModal';
+import { ReportIssueModal } from '../components/ReportIssueModal';
+import {
+  clearPendingCrash,
+  peekPendingCrash,
+  type PendingCrashInfo,
+} from '../utils/diagnostics';
 import {
   getAllowanceEndDayPref,
   getNicknamePref,
@@ -216,6 +230,168 @@ const FerrisAnimatedFlatList = Reanimated.createAnimatedComponent(
   FlatList,
 ) as unknown as typeof FlatList;
 
+interface HomeCellLayoutContextValue {
+  cellY: SharedValue<number>;
+  cellH: SharedValue<number>;
+  cellIndex: SharedValue<number>;
+}
+
+const HomeCellLayoutContext = React.createContext<HomeCellLayoutContextValue | null>(null);
+
+const FerrisHomeCellRenderer = React.memo(function FerrisHomeCellRenderer({
+  children,
+  onLayout,
+  index,
+  ...props
+}: any) {
+  const cellY = useSharedValue(-1);
+  const cellH = useSharedValue(0);
+  const cellIndex = useSharedValue(-1);
+  const ctxValue = useMemo(() => ({ cellY, cellH, cellIndex }), [cellY, cellH, cellIndex]);
+
+  return (
+    <HomeCellLayoutContext.Provider value={ctxValue}>
+      <View
+        {...props}
+        onLayout={(ev) => {
+          const { y, height } = ev.nativeEvent.layout;
+          cellY.value = y;
+          cellH.value = height;
+          cellIndex.value = typeof index === 'number' ? index : -1;
+          onLayout?.(ev);
+        }}
+      >
+        {children}
+      </View>
+    </HomeCellLayoutContext.Provider>
+  );
+});
+
+const ESTIMATED_MENU_CARD_HEIGHT = 96;
+
+const FerrisMenuCard = React.memo(function FerrisMenuCard({
+  index,
+  scrollYVal,
+  viewportHeightVal,
+  headerClampVal,
+  totalHeaderHeight,
+  safeBottom,
+  reduceMotion,
+  ferrisDisabled,
+  isActivePage,
+  item,
+  qty,
+  isFav,
+  isDark,
+  styles,
+  onToggleFavorite,
+  onAddToCart,
+  onRemoveFromCart,
+}: HomeMenuCardProps & {
+  index: number;
+  scrollYVal: SharedValue<number>;
+  viewportHeightVal: SharedValue<number>;
+  headerClampVal: SharedValue<number>;
+  totalHeaderHeight: number;
+  safeBottom: number;
+  reduceMotion: boolean;
+  ferrisDisabled: boolean;
+  isActivePage: boolean;
+}) {
+  const cellLayout = useContext(HomeCellLayoutContext);
+  const ferrisStyle = useAnimatedStyle(() => {
+    const flatListH = viewportHeightVal.value;
+    if (reduceMotion || ferrisDisabled || !isActivePage || flatListH <= 0) {
+      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
+    }
+    const hasMeasuredCell =
+      cellLayout &&
+      cellLayout.cellY.value >= 0 &&
+      cellLayout.cellIndex.value === index;
+    const exactCardH =
+      hasMeasuredCell && cellLayout.cellH.value > 12
+        ? cellLayout.cellH.value - 10
+        : ESTIMATED_MENU_CARD_HEIGHT;
+    const cellY = hasMeasuredCell
+      ? cellLayout.cellY.value
+      : totalHeaderHeight + 10 + index * (ESTIMATED_MENU_CARD_HEIGHT + 10);
+    const scrollY = scrollYVal.value;
+    if (cellY + exactCardH < scrollY - 40 || cellY > scrollY + flatListH + 40) {
+      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
+    }
+    const cardCenterY = cellY + exactCardH * 0.5 - scrollY;
+    const visibleTop = Math.max(10, totalHeaderHeight - headerClampVal.value);
+    const visibleBottom = Math.max(visibleTop + 120, flatListH - (safeBottom + 76));
+    const viewCenter = (visibleTop + visibleBottom) * 0.5;
+    const halfSpan = Math.max(120, (visibleBottom - visibleTop) * 0.5);
+    const norm = Math.min(1, Math.abs(cardCenterY - viewCenter) / halfSpan);
+    if (norm <= 0.65) {
+      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
+    }
+    const edge = (norm - 0.65) / 0.35;
+    const scale = interpolate(edge, [0, 1], [1, 0.90], Extrapolation.CLAMP);
+    const opacity = interpolate(edge, [0, 1], [1, 0.72], Extrapolation.CLAMP);
+    const ty = (cardCenterY < viewCenter ? -1 : 1) * edge * edge * 5;
+    return {
+      opacity,
+      transform: [{ scale }, { translateY: ty }],
+    };
+  });
+
+  return (
+    <Reanimated.View style={ferrisStyle}>
+      <HomeMenuCard
+        item={item}
+        qty={qty}
+        isFav={isFav}
+        isDark={isDark}
+        styles={styles}
+        onToggleFavorite={onToggleFavorite}
+        onAddToCart={onAddToCart}
+        onRemoveFromCart={onRemoveFromCart}
+      />
+    </Reanimated.View>
+  );
+});
+
+const SoldOutToggleRow = React.memo(function SoldOutToggleRow({
+  count,
+  expanded,
+  accentColor,
+  textSecondaryColor,
+  styles,
+  onToggle,
+}: {
+  count: number;
+  expanded: boolean;
+  accentColor: any;
+  textSecondaryColor: string;
+  styles: HomeStyles;
+  onToggle: () => void;
+}) {
+  return (
+    <View style={styles.soldOutToggleWrap}>
+      <ScalePressable
+        style={styles.soldOutToggleBtn}
+        haptic="light"
+        onPress={onToggle}
+      >
+        <Ionicons name="eye-off-outline" size={16} color={accentColor} />
+        <Text style={styles.soldOutToggleText}>
+          {expanded
+            ? `Hide ${count} Sold Out ${count === 1 ? 'Item' : 'Items'}`
+            : `Show ${count} Sold Out ${count === 1 ? 'Item' : 'Items'}`}
+        </Text>
+        <Ionicons
+          name={expanded ? 'chevron-up' : 'chevron-down'}
+          size={16}
+          color={textSecondaryColor}
+        />
+      </ScalePressable>
+    </View>
+  );
+});
+
 const EMPTY_LIST_ITEMS: any[] = [];
 
 const HomeMenuCard = React.memo(function HomeMenuCard({
@@ -302,7 +478,13 @@ const HomeMenuCard = React.memo(function HomeMenuCard({
               <ScalePressable style={styles.qtyBtn} haptic="light" onPress={handleRemovePress}>
                 <Text style={styles.qtyText}>-</Text>
               </ScalePressable>
-              <Text style={[styles.qtyValue, { marginHorizontal: 3 }]}>{qty}</Text>
+              <RollingNumber
+                value={String(qty)}
+                resetKey={item.pid ? String(item.pid) : undefined}
+                duration={220}
+                textStyle={styles.qtyValue}
+                containerStyle={{ marginHorizontal: 3 }}
+              />
               <ScalePressable style={styles.qtyBtn} haptic="light" onPress={handleAddPress}>
                 <Text style={styles.qtyText}>+</Text>
               </ScalePressable>
@@ -579,6 +761,7 @@ interface SlotPagerPageProps {
     showReorderSuggestion: boolean;
   };
   reduceMotion: boolean;
+  ferrisDisabled: boolean;
   isDark: boolean;
   colors: AppThemeColors;
   styles: HomeStyles;
@@ -622,6 +805,7 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
   isPageLoading,
   page,
   reduceMotion,
+  ferrisDisabled,
   isDark,
   colors,
   styles,
@@ -737,10 +921,33 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
     opacity: reorderFadeOpacity.value,
   }));
 
+  const openBuckets = useMemo(() => {
+    if (isPageLoading || page.closed) {
+      return {
+        inStock: EMPTY_LIST_ITEMS,
+        outOfStock: EMPTY_LIST_ITEMS,
+      };
+    }
+    const inStock = page.filtered.filter((item) => item.stockQty > 0);
+    const outOfStock = page.filtered.filter((item) => item.stockQty <= 0);
+    return { inStock, outOfStock };
+  }, [isPageLoading, page.closed, page.filtered]);
+
   const pageDisplayItems = useMemo(() => {
     if (isPageLoading || page.closed) return EMPTY_LIST_ITEMS;
-    return page.filtered;
-  }, [isPageLoading, page.closed, page.filtered]);
+    if (openBuckets.outOfStock.length === 0) {
+      return openBuckets.inStock;
+    }
+    const toggleRow = {
+      __soldOutToggle: true,
+      pid: '__sold_out_toggle__',
+      count: openBuckets.outOfStock.length,
+      expanded: showOpenOutOfStock,
+    };
+    return showOpenOutOfStock
+      ? [...openBuckets.inStock, toggleRow, ...openBuckets.outOfStock]
+      : [...openBuckets.inStock, toggleRow];
+  }, [isPageLoading, openBuckets, page.closed, showOpenOutOfStock]);
 
   useEffect(() => {
     if (isActivePage && scrollYReanim.value <= 1) {
@@ -783,9 +990,17 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
     },
   });
 
+  const toggleOpenOutOfStock = useCallback(() => {
+    const next = !openTargetExpandedRef.current;
+    openTargetExpandedRef.current = next;
+    startTransition(() => {
+      setShowOpenOutOfStock(next);
+    });
+  }, []);
+
   const listExtraData = useMemo(
-    () => ({ cart, favoritesSet, isDark }),
-    [cart, favoritesSet, isDark],
+    () => ({ cart, favoritesSet, isDark, showOpenOutOfStock }),
+    [cart, favoritesSet, isDark, showOpenOutOfStock],
   );
 
   const handleListRef = useCallback(
@@ -795,12 +1010,40 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
     [registerListRef, slotId],
   );
 
+  const keyExtractor = useCallback(
+    (item: any, index: number) =>
+      String(item.pid || item.meitid || item.ides || item.name || `row_${index}`),
+    [],
+  );
+
   const renderPageItem = useCallback(
-    ({ item }: { item: any }) => {
+    ({ item, index }: { item: any; index: number }) => {
+      if (item.__soldOutToggle) {
+        return (
+          <SoldOutToggleRow
+            count={item.count}
+            expanded={Boolean(item.expanded)}
+            accentColor={colors.accent}
+            textSecondaryColor={colors.textSecondary}
+            styles={styles}
+            onToggle={toggleOpenOutOfStock}
+          />
+        );
+      }
+
       const qty = cart[item.pid]?.quantity || 0;
       const isFav = isFavoriteItem(item, favoritesSet);
       return (
-        <HomeMenuCard
+        <FerrisMenuCard
+          index={index}
+          scrollYVal={pageScrollY}
+          viewportHeightVal={listHeightVal}
+          headerClampVal={headerClampVal}
+          totalHeaderHeight={totalHeaderHeight}
+          safeBottom={safeBottom}
+          reduceMotion={reduceMotion}
+          ferrisDisabled={ferrisDisabled}
+          isActivePage={isActivePage}
           item={item}
           qty={qty}
           isFav={isFav}
@@ -814,13 +1057,208 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
     },
     [
       cart,
+      colors.accent,
+      colors.textSecondary,
       favoritesSet,
+      ferrisDisabled,
+      headerClampVal,
+      isActivePage,
       isDark,
+      listHeightVal,
       onAddToCart,
       onRemoveFromCart,
       onToggleFavorite,
+      pageScrollY,
+      reduceMotion,
+      safeBottom,
+      styles,
+      toggleOpenOutOfStock,
+      totalHeaderHeight,
+    ],
+  );
+
+  const listHeaderElement = useMemo(
+    () => (
+      <View>
+        {!isPageLoading && !page.closed && page.showReorderSuggestion && page.lastOrder && page.reorderEval && page.reorderEval.status !== 'out-of-stock' && (
+          <Reanimated.View style={reorderFadeStyle}>
+            <View style={styles.reorderCard}>
+              <AccentWashGradient
+                id="reorderCardGrad"
+                accentHex={colors.accentFallbackHex}
+                isDark={isDark}
+              />
+              <View style={styles.reorderCenterCol}>
+                <Text style={styles.reorderLabel}>{page.lastOrder.relativeLabel}</Text>
+                <Text style={styles.reorderSummary} numberOfLines={2}>
+                  {page.activeReorderItems
+                    .map((it) => `${it.quantity}× ${toDisplayTitleCase(it.name)}`)
+                    .join(', ')}
+                </Text>
+              </View>
+              <View style={styles.reorderActionsRight}>
+                <ScalePressable
+                  style={styles.reorderIconBtn}
+                  haptic="light"
+                  onPress={() =>
+                    page.reorderEval &&
+                    onReorderAddToCart(page.reorderEval.availableItems)
+                  }
+                  accessibilityLabel="Reorder Now"
+                >
+                  <Ionicons name="cart" size={18} color={colors.onAccent} />
+                </ScalePressable>
+                <ScalePressable
+                  style={styles.reorderCloseBtnRight}
+                  haptic="light"
+                  onPress={() =>
+                    page.lastOrder && onDismissReorder(page.lastOrder.order.orderId)
+                  }
+                  hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
+                  accessibilityLabel="Dismiss reorder suggestion"
+                >
+                  <Ionicons name="close" size={15} color={colors.textMuted} />
+                </ScalePressable>
+              </View>
+            </View>
+          </Reanimated.View>
+        )}
+        {page.closed && !isPageLoading && (
+          <View style={{ paddingHorizontal: 16, paddingTop: 28, paddingBottom: 16, alignItems: 'center' }}>
+            <View style={[styles.sessionClosedHeroInner, { width: '100%' }]}>
+              <View style={styles.sessionClosedIconWrap}>
+                <Ionicons
+                  name="time-outline"
+                  size={38}
+                  color={colors.textSecondary}
+                />
+              </View>
+              <Text style={styles.sessionClosedTitle}>Session not started</Text>
+              <Text style={styles.sessionClosedSub}>
+                This slot is not open for ordering right now.
+              </Text>
+            </View>
+          </View>
+        )}
+      </View>
+    ),
+    [
+      colors.accentFallbackHex,
+      colors.onAccent,
+      colors.textMuted,
+      colors.textSecondary,
+      isDark,
+      isPageLoading,
+      onDismissReorder,
+      onReorderAddToCart,
+      page.activeReorderItems,
+      page.closed,
+      page.lastOrder,
+      page.reorderEval,
+      page.showReorderSuggestion,
+      reorderFadeStyle,
       styles,
     ],
+  );
+
+  const listEmptyElement = useMemo(
+    () =>
+      isPageLoading ? (
+        page.closed ? (
+          <View style={{ paddingTop: 4 }}>
+            {page.lastOrder && (
+              <View
+                style={[
+                  styles.reorderCard,
+                  { justifyContent: 'space-between', paddingVertical: 14 },
+                ]}
+              >
+                <ShimmerSkeleton width={18} height={18} borderRadius={9} active={shimmerActive} />
+                <View style={{ flex: 1, alignItems: 'center', gap: 7, marginHorizontal: 10 }}>
+                  <ShimmerSkeleton width="54%" height={11} borderRadius={6} active={shimmerActive} />
+                  <ShimmerSkeleton width="76%" height={13} borderRadius={6} active={shimmerActive} />
+                </View>
+                <ShimmerSkeleton width={34} height={34} borderRadius={12} active={shimmerActive} />
+              </View>
+            )}
+            <View style={{ alignItems: 'center', paddingTop: 28, paddingBottom: 16 }}>
+              <ShimmerSkeleton width={68} height={68} borderRadius={34} active={shimmerActive} />
+              <View style={{ height: 18 }} />
+              <ShimmerSkeleton width={124} height={24} borderRadius={999} active={shimmerActive} />
+              <View style={{ height: 12 }} />
+              <ShimmerSkeleton width={184} height={22} borderRadius={8} active={shimmerActive} />
+              <View style={{ height: 8 }} />
+              <ShimmerSkeleton width={224} height={13} borderRadius={6} active={shimmerActive} />
+              <View style={{ height: 22 }} />
+              <ShimmerSkeleton width={158} height={40} borderRadius={999} active={shimmerActive} />
+            </View>
+          </View>
+        ) : (
+          <View style={{ paddingTop: 4 }}>
+            <View style={{ paddingHorizontal: 16, marginBottom: 10 }}>
+              <ShimmerSkeleton width={112} height={24} borderRadius={999} active={shimmerActive} />
+            </View>
+            {[0, 1, 2].map((idx) => (
+              <View
+                key={idx}
+                style={{
+                  backgroundColor: colors.surface,
+                  borderRadius: 16,
+                  marginHorizontal: 16,
+                  marginBottom: 10,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: colors.border,
+                  overflow: 'hidden',
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', padding: 12 }}>
+                  <ShimmerSkeleton width={68} height={68} borderRadius={12} active={shimmerActive} />
+                  <View style={{ flex: 1, marginLeft: 12, gap: 8 }}>
+                    <ShimmerSkeleton width="68%" height={14} borderRadius={7} active={shimmerActive} />
+                    <ShimmerSkeleton width="42%" height={11} borderRadius={6} active={shimmerActive} />
+                    <ShimmerSkeleton width="32%" height={11} borderRadius={6} active={shimmerActive} />
+                  </View>
+                  <View style={{ alignItems: 'flex-end', gap: 10, marginLeft: 8 }}>
+                    <ShimmerSkeleton width={38} height={14} borderRadius={6} active={shimmerActive} />
+                    <ShimmerSkeleton width={64} height={32} borderRadius={10} active={shimmerActive} />
+                  </View>
+                </View>
+                <View
+                  style={{
+                    paddingHorizontal: 12,
+                    paddingVertical: 8,
+                    backgroundColor: colors.elevated,
+                  }}
+                >
+                  <ShimmerSkeleton width="36%" height={10} borderRadius={5} active={shimmerActive} />
+                </View>
+              </View>
+            ))}
+          </View>
+        )
+      ) : page.closed ? null : (
+        <View style={styles.emptyContainer}>
+          <Text style={styles.emptyText}>No matching items found</Text>
+        </View>
+      ),
+    [colors.border, colors.elevated, colors.surface, isPageLoading, page.closed, page.lastOrder, shimmerActive, styles],
+  );
+
+  const listContentContainerStyle = useMemo(
+    () => [
+      styles.listContent,
+      {
+        flexGrow: 1,
+        paddingTop: totalHeaderHeight + 4,
+        paddingBottom:
+          keyboardHeight > 0
+            ? keyboardHeight + 96
+            : cartTotalItems > 0
+              ? safeBottom + 172
+              : safeBottom + 108,
+      },
+    ],
+    [cartTotalItems, keyboardHeight, safeBottom, styles.listContent, totalHeaderHeight],
   );
 
   return (
@@ -833,10 +1271,11 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
           style={{ flex: 1 }}
           data={pageDisplayItems}
           extraData={listExtraData}
-          keyExtractor={(item, index) => String(item.pid || item.meitid || item.ides || item.name || `row_${index}`)}
+          CellRendererComponent={FerrisHomeCellRenderer}
+          keyExtractor={keyExtractor}
           renderItem={renderPageItem}
           onScroll={onPageScroll}
-          scrollEventThrottle={8}
+          scrollEventThrottle={16}
           onContentSizeChange={(_, h) => {
             if (isActivePage) {
               onActiveContentSizeChange(Math.round(h));
@@ -844,168 +1283,14 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
           }}
           bounces={false}
           overScrollMode="never"
-          removeClippedSubviews={false}
-          initialNumToRender={10}
-          maxToRenderPerBatch={10}
-          updateCellsBatchingPeriod={16}
-          windowSize={7}
-          ListHeaderComponent={
-            <View>
-              {!isPageLoading && !page.closed && page.showReorderSuggestion && page.lastOrder && page.reorderEval && page.reorderEval.status !== 'out-of-stock' && (
-                <Reanimated.View style={reorderFadeStyle}>
-                  <View style={styles.reorderCard}>
-                    <AccentWashGradient
-                      id="reorderCardGrad"
-                      accentHex={colors.accentFallbackHex}
-                      isDark={isDark}
-                    />
-                    <View style={styles.reorderCenterCol}>
-                      <Text style={styles.reorderLabel}>{page.lastOrder.relativeLabel}</Text>
-                      <Text style={styles.reorderSummary} numberOfLines={2}>
-                        {page.activeReorderItems
-                          .map((it) => `${it.quantity}× ${toDisplayTitleCase(it.name)}`)
-                          .join(', ')}
-                      </Text>
-                    </View>
-                    <View style={styles.reorderActionsRight}>
-                      <ScalePressable
-                        style={styles.reorderIconBtn}
-                        haptic="light"
-                        onPress={() =>
-                          page.reorderEval &&
-                          onReorderAddToCart(page.reorderEval.availableItems)
-                        }
-                        accessibilityLabel="Reorder Now"
-                      >
-                        <Ionicons name="cart" size={18} color={colors.onAccent} />
-                      </ScalePressable>
-                      <ScalePressable
-                        style={styles.reorderCloseBtnRight}
-                        haptic="light"
-                        onPress={() =>
-                          page.lastOrder && onDismissReorder(page.lastOrder.order.orderId)
-                        }
-                        hitSlop={{ top: 10, bottom: 10, left: 8, right: 10 }}
-                        accessibilityLabel="Dismiss reorder suggestion"
-                      >
-                        <Ionicons name="close" size={15} color={colors.textMuted} />
-                      </ScalePressable>
-                    </View>
-                  </View>
-                </Reanimated.View>
-              )}
-              {page.closed && !isPageLoading && (
-                <View style={{ paddingHorizontal: 16, paddingTop: 28, paddingBottom: 16, alignItems: 'center' }}>
-                  <View style={[styles.sessionClosedHeroInner, { width: '100%' }]}>
-                    <View style={styles.sessionClosedIconWrap}>
-                      <Ionicons
-                        name="time-outline"
-                        size={38}
-                        color={colors.textSecondary}
-                      />
-                    </View>
-                    <Text style={styles.sessionClosedTitle}>Session not started</Text>
-                    <Text style={styles.sessionClosedSub}>
-                      This slot is not open for ordering right now.
-                    </Text>
-                  </View>
-                </View>
-              )}
-            </View>
-          }
-          ListEmptyComponent={
-            isPageLoading ? (
-              page.closed ? (
-                <View style={{ paddingTop: 4 }}>
-                  {page.lastOrder && (
-                    <View
-                      style={[
-                        styles.reorderCard,
-                        { justifyContent: 'space-between', paddingVertical: 14 },
-                      ]}
-                    >
-                      <ShimmerSkeleton width={18} height={18} borderRadius={9} active={shimmerActive} />
-                      <View style={{ flex: 1, alignItems: 'center', gap: 7, marginHorizontal: 10 }}>
-                        <ShimmerSkeleton width="54%" height={11} borderRadius={6} active={shimmerActive} />
-                        <ShimmerSkeleton width="76%" height={13} borderRadius={6} active={shimmerActive} />
-                      </View>
-                      <ShimmerSkeleton width={34} height={34} borderRadius={12} active={shimmerActive} />
-                    </View>
-                  )}
-                  <View style={{ alignItems: 'center', paddingTop: 28, paddingBottom: 16 }}>
-                    <ShimmerSkeleton width={68} height={68} borderRadius={34} active={shimmerActive} />
-                    <View style={{ height: 18 }} />
-                    <ShimmerSkeleton width={124} height={24} borderRadius={999} active={shimmerActive} />
-                    <View style={{ height: 12 }} />
-                    <ShimmerSkeleton width={184} height={22} borderRadius={8} active={shimmerActive} />
-                    <View style={{ height: 8 }} />
-                    <ShimmerSkeleton width={224} height={13} borderRadius={6} active={shimmerActive} />
-                    <View style={{ height: 22 }} />
-                    <ShimmerSkeleton width={158} height={40} borderRadius={999} active={shimmerActive} />
-                  </View>
-                </View>
-              ) : (
-                <View style={{ paddingTop: 4 }}>
-                  <View style={{ paddingHorizontal: 16, marginBottom: 10 }}>
-                    <ShimmerSkeleton width={112} height={24} borderRadius={999} active={shimmerActive} />
-                  </View>
-                  {[0, 1, 2].map((idx) => (
-                    <View
-                      key={idx}
-                      style={{
-                        backgroundColor: colors.surface,
-                        borderRadius: 16,
-                        marginHorizontal: 16,
-                        marginBottom: 10,
-                        borderWidth: StyleSheet.hairlineWidth,
-                        borderColor: colors.border,
-                        overflow: 'hidden',
-                      }}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', padding: 12 }}>
-                        <ShimmerSkeleton width={68} height={68} borderRadius={12} active={shimmerActive} />
-                        <View style={{ flex: 1, marginLeft: 12, gap: 8 }}>
-                          <ShimmerSkeleton width="68%" height={14} borderRadius={7} active={shimmerActive} />
-                          <ShimmerSkeleton width="42%" height={11} borderRadius={6} active={shimmerActive} />
-                          <ShimmerSkeleton width="32%" height={11} borderRadius={6} active={shimmerActive} />
-                        </View>
-                        <View style={{ alignItems: 'flex-end', gap: 10, marginLeft: 8 }}>
-                          <ShimmerSkeleton width={38} height={14} borderRadius={6} active={shimmerActive} />
-                          <ShimmerSkeleton width={64} height={32} borderRadius={10} active={shimmerActive} />
-                        </View>
-                      </View>
-                      <View
-                        style={{
-                          paddingHorizontal: 12,
-                          paddingVertical: 8,
-                          backgroundColor: colors.elevated,
-                        }}
-                      >
-                        <ShimmerSkeleton width="36%" height={10} borderRadius={5} active={shimmerActive} />
-                      </View>
-                    </View>
-                  ))}
-                </View>
-              )
-            ) : page.closed ? null : (
-              <View style={styles.emptyContainer}>
-                <Text style={styles.emptyText}>No matching items found</Text>
-              </View>
-            )
-          }
-          contentContainerStyle={[
-            styles.listContent,
-            {
-              flexGrow: 1,
-              paddingTop: totalHeaderHeight + 4,
-              paddingBottom:
-                keyboardHeight > 0
-                  ? keyboardHeight + 96
-                  : cartTotalItems > 0
-                    ? safeBottom + 172
-                    : safeBottom + 108,
-            },
-          ]}
+          removeClippedSubviews={Platform.OS === 'android'}
+          initialNumToRender={7}
+          maxToRenderPerBatch={6}
+          updateCellsBatchingPeriod={40}
+          windowSize={5}
+          ListHeaderComponent={listHeaderElement}
+          ListEmptyComponent={listEmptyElement}
+          contentContainerStyle={listContentContainerStyle}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
         />
@@ -1018,7 +1303,11 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
 
 export default function HomeScreen() {
   const { isDark, isAmoled, colors } = useAppTheme();
-  const styles = useMemo(() => createStyles(isDark, colors, isAmoled), [isDark, colors, isAmoled]);
+  const visualEffects = useVisualEffects();
+  const styles = useMemo(
+    () => createStyles(isDark, colors, isAmoled, visualEffects === 'balanced'),
+    [isDark, colors, isAmoled, visualEffects],
+  );
   const router = useRouter();
   const { showDialog } = useThemedDialog();
   const showDialogRef = useRef(showDialog);
@@ -1235,6 +1524,12 @@ export default function HomeScreen() {
   const drawerOpenRef = useRef(false);
   const touchingAccountCardRef = useRef(false);
   const [accountSheetVisible, setAccountSheetVisible] = useState(false);
+  const [autoUpdateResult, setAutoUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const [updateModalVisible, setUpdateModalVisible] = useState(false);
+  const [pendingCrash, setPendingCrash] = useState<PendingCrashInfo | null>(null);
+  const [crashModalVisible, setCrashModalVisible] = useState(false);
+  const crashModalActiveRef = useRef(false);
+  const deferredAutoUpdateRef = useRef<UpdateCheckResult | null>(null);
   const [savedAccounts, setSavedAccounts] = useState<StoredAccount[]>(() => getSavedAccounts());
   const [accountToastText, setAccountToastText] = useState<string | null>(null);
   const accountToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1383,6 +1678,88 @@ export default function HomeScreen() {
       setIsOffline(state.isConnected === false);
     });
     return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const crashTimer = setTimeout(() => {
+      void (async () => {
+        try {
+          const crash = await peekPendingCrash();
+          if (cancelled || !crash) return;
+          crashModalActiveRef.current = true;
+          setPendingCrash(crash);
+          setCrashModalVisible(true);
+          setUpdateModalVisible(false);
+        } catch {
+          // Non-fatal
+        }
+      })();
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(crashTimer);
+    };
+  }, []);
+
+  const handleCloseCrashModal = useCallback(() => {
+    setCrashModalVisible(false);
+    setPendingCrash(null);
+    crashModalActiveRef.current = false;
+    void clearPendingCrash();
+    const deferred = deferredAutoUpdateRef.current;
+    if (deferred) {
+      deferredAutoUpdateRef.current = null;
+      setTimeout(() => {
+        setAutoUpdateResult(deferred);
+        setUpdateModalVisible(true);
+      }, 350);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const net = await NetInfo.fetch();
+          if (cancelled || !net.isConnected || net.isInternetReachable === false) {
+            return;
+          }
+          const due = await shouldRunAutoUpdateCheck();
+          if (cancelled || !due) return;
+
+          const result = await checkForUpdates();
+          if (result.status !== 'error') {
+            await markAutoUpdateCheckDone();
+          }
+          if (cancelled || !result.hasUpdate) return;
+
+          const skippedVersion = await getSkippedUpdateVersion();
+          if (cancelled) return;
+
+          if (
+            result.isForceUpdate ||
+            (result.latestVersion && result.latestVersion !== skippedVersion)
+          ) {
+            if (crashModalActiveRef.current) {
+              deferredAutoUpdateRef.current = result;
+            } else {
+              setAutoUpdateResult(result);
+              setUpdateModalVisible(true);
+            }
+          }
+        } catch {
+          // Swallow background auto-check errors silently
+        }
+      })();
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, []);
 
   const performCycleSwitch = useCallback(
@@ -2939,7 +3316,7 @@ export default function HomeScreen() {
   const searchOverlayItems = useMemo(() => {
     if (!isSearchMode || !hasActiveSearch) return [];
     const activeItems = slotMenuById[activeSlotId]?.items ?? [];
-    return sortFavoritesAndPurchaseRank(
+    const ranked = sortFavoritesAndPurchaseRank(
       filterMenuItems(activeItems, {
         query: searchQuery,
         customFilter: activeCustomFilter,
@@ -2950,6 +3327,13 @@ export default function HomeScreen() {
       favoritesSet,
       slotPurchaseStats,
     );
+    const inStock: any[] = [];
+    const outOfStock: any[] = [];
+    for (const item of ranked) {
+      if (item.stockQty > 0) inStock.push(item);
+      else outOfStock.push(item);
+    }
+    return [...inStock, ...outOfStock];
   }, [
     activeCustomFilter,
     activeSlotId,
@@ -3257,7 +3641,7 @@ export default function HomeScreen() {
               nestedScrollEnabled
               showsHorizontalScrollIndicator={false}
               bounces={false}
-              scrollEventThrottle={8}
+              scrollEventThrottle={16}
               onScroll={onSlotPagerScroll}
               onScrollBeginDrag={() => {
                 isUserDraggingSlotPagerRef.current = true;
@@ -3278,6 +3662,13 @@ export default function HomeScreen() {
             >
               {SESSIONS.map((session, idx) => {
                 const slotId = session.id as SessionId;
+                const activeSlotIdx = Math.max(
+                  0,
+                  SESSIONS.findIndex((s) => s.id === activeSlotId),
+                );
+                if (Math.abs(idx - activeSlotIdx) > 1) {
+                  return <View key={slotId} style={{ width: pagerWidth, height: '100%' }} />;
+                }
                 const page = slotPagesData[slotId];
                 const isPageLoading = !page.loaded || !initialLoadDone;
 
@@ -3293,6 +3684,7 @@ export default function HomeScreen() {
                     isPageLoading={isPageLoading}
                     page={page}
                     reduceMotion={reduceMotion}
+                    ferrisDisabled={visualEffects === 'balanced'}
                     isDark={isDark}
                     colors={colors}
                     styles={styles}
@@ -3945,6 +4337,22 @@ export default function HomeScreen() {
         }}
       />
 
+      <UpdatePromptModal
+        visible={updateModalVisible}
+        updateResult={autoUpdateResult}
+        onClose={() => setUpdateModalVisible(false)}
+      />
+
+      <ReportIssueModal
+        visible={crashModalVisible}
+        mode="crash"
+        crashSummary={pendingCrash?.summary ?? null}
+        onClose={handleCloseCrashModal}
+        onSubmitted={() => {
+          void clearPendingCrash();
+        }}
+      />
+
       {accountToastText ? (
         <Reanimated.View
           entering={FadeInDown.duration(180)}
@@ -3965,7 +4373,12 @@ export default function HomeScreen() {
   );
 }
 
-const createStyles = (isDark: boolean, colors: AppThemeColors, isAmoled: boolean) => StyleSheet.create({
+const createStyles = (
+  isDark: boolean,
+  colors: AppThemeColors,
+  isAmoled: boolean,
+  isBalancedVisualEffects = false,
+) => StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.bg,
@@ -4318,7 +4731,7 @@ const createStyles = (isDark: boolean, colors: AppThemeColors, isAmoled: boolean
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.28,
     shadowRadius: 14,
-    elevation: 9,
+    elevation: isBalancedVisualEffects ? 2 : 9,
   },
   cartSummaryLeft: {
     flexDirection: 'row',
@@ -4394,6 +4807,29 @@ const createStyles = (isDark: boolean, colors: AppThemeColors, isAmoled: boolean
     fontSize: 11.5,
     fontWeight: '700',
     textAlign: 'right',
+  },
+  soldOutToggleWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 6,
+    marginBottom: 14,
+    paddingHorizontal: 16,
+  },
+  soldOutToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderRadius: 999,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+  },
+  soldOutToggleText: {
+    fontSize: 13.5,
+    fontWeight: '700',
+    color: colors.text,
   },
   signOutBtn: {
     backgroundColor: '#EF4444',
@@ -4728,7 +5164,7 @@ const createStyles = (isDark: boolean, colors: AppThemeColors, isAmoled: boolean
     borderRightWidth: StyleSheet.hairlineWidth,
     borderRightColor: colors.border,
     justifyContent: 'space-between',
-    elevation: 24,
+    elevation: isBalancedVisualEffects ? 3 : 24,
   },
   drawerAccountCard: {
     backgroundColor: isAmoled ? colors.surface : colors.elevated,
@@ -4923,7 +5359,7 @@ const createStyles = (isDark: boolean, colors: AppThemeColors, isAmoled: boolean
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: isDark ? 0.45 : 0.12,
     shadowRadius: 12,
-    elevation: 10,
+    elevation: isBalancedVisualEffects ? 2 : 10,
   },
   accountToastText: {
     fontSize: 13,
@@ -4950,7 +5386,7 @@ const createStyles = (isDark: boolean, colors: AppThemeColors, isAmoled: boolean
     left: 0,
     right: 0,
     zIndex: 200,
-    elevation: 24,
+    elevation: isBalancedVisualEffects ? 3 : 24,
   },
   drawerBackdrop: {
     position: 'absolute',
