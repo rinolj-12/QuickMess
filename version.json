@@ -1,0 +1,16 @@
+{
+  "public": {
+    "latestVersion": "1.1.0",
+    "minRequiredVersion": "1.0.0",
+    "releaseNotes": "120Hz scrolling & animation polish, Visual Effects toggle, RollingNumber steppers, sold-out toggle, in-app updates, crash diagnostics, and smaller arm64 build.",
+    "apkUrl": "https://github.com/rinolj-12/QuickMess/releases/download/v1.1.0/QuickMess-v1.1.0-arm64.apk",
+    "apkSizeBytes": 40042832,
+    "releaseUrl": "https://github.com/rinolj-12/QuickMess/releases/tag/v1.1.0"
+  },
+  "pro": {
+    "latestVersion": "1.1.0",
+    "minRequiredVersion": "1.0.0",
+    "releaseNotes": "120Hz polish, Visual Effects toggle, RollingNumber steppers, sold-out toggle, in-app updates, crash diagnostics, side-by-side install, Auto-Order Sniper fixes, and smaller arm64 build.",
+    "releaseUrl": "https://github.com/rinolj-12/quickmess-private/releases/tag/v1.1.0"
+  }
+}
