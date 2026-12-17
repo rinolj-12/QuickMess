@@ -248,7 +248,21 @@ const isCheckoutEndpoint = (endpoint: string) => {
   return CHECKOUT_ENDPOINTS.some(e => endpoint.includes(e));
 };
 
-const request = async (endpoint: string, data: any = null, method = 'POST', onCachedData?: (data: any) => void) => {
+export interface ReadOptions {
+  /**
+   * Fail instead of answering with an old cached response when the server cannot be reached.
+   * Required wherever the answer decides whether a payment went through.
+   */
+  networkOnly?: boolean;
+}
+
+const request = async (
+  endpoint: string,
+  data: any = null,
+  method = 'POST',
+  onCachedData?: (data: any) => void,
+  { networkOnly = false }: ReadOptions = {},
+) => {
   if (isDemoMode()) {
     throw new Error(`Real network requests are disabled in Demo Mode (${endpoint})`);
   }
@@ -280,15 +294,15 @@ const request = async (endpoint: string, data: any = null, method = 'POST', onCa
     }
   }
 
+  const controller = new AbortController();
+  const timeoutMs = isCheckoutEndpoint(endpoint) ? CHECKOUT_TIMEOUT_MS : READ_TIMEOUT_MS;
+  // Also covers reading the body: a reply can stall after its headers arrive
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
   try {
-    const controller = new AbortController();
-    const timeoutMs = isCheckoutEndpoint(endpoint) ? CHECKOUT_TIMEOUT_MS : READ_TIMEOUT_MS;
-    const id = setTimeout(() => controller.abort(), timeoutMs);
     options.signal = controller.signal as any;
 
     const response = await fetch(url, options);
-    clearTimeout(id);
-    
     const text = await response.text();
     
     // Proodle returns HTML strings on 500 Internal Server errors.
@@ -307,7 +321,7 @@ const request = async (endpoint: string, data: any = null, method = 'POST', onCa
         return text;
     }
   } catch (error) {
-    if (isCacheable(endpoint)) {
+    if (isCacheable(endpoint) && !networkOnly) {
       console.warn(`API Error on ${endpoint}, falling back to cache if available`);
       try {
         const cached = await AsyncStorage.getItem(cacheKey);
@@ -328,6 +342,8 @@ const request = async (endpoint: string, data: any = null, method = 'POST', onCa
     }
     
     throw error;
+  } finally {
+    clearTimeout(timeoutId);
   }
 };
 
@@ -349,13 +365,13 @@ export const api = {
     }
     return request(`/api/orderQR?ordno=${orderId}`, null, 'GET', onCachedData);
   },
-  getBalance: async (regNo: string, onCachedData?: (data: any) => void) => {
+  getBalance: async (regNo: string, onCachedData?: (data: any) => void, options?: ReadOptions) => {
     if (isDemoMode()) {
       const data = [{ bal: demoStore.getBalance() }];
       onCachedData?.(data);
       return data;
     }
-    return request(`/api/getstudWBalinfo?rno=${regNo}`, null, 'GET', onCachedData);
+    return request(`/api/getstudWBalinfo?rno=${regNo}`, null, 'GET', onCachedData, options);
   },
   getMenu: async (sessionNo: string, internalId: string, dateStr: string, forceRefresh: boolean = false) => {
     if (isDemoMode()) {
@@ -370,13 +386,13 @@ export const api = {
     }
     return res;
   },
-  getOrderHistory: async (internalId: string, onCachedData?: (data: any) => void) => {
+  getOrderHistory: async (internalId: string, onCachedData?: (data: any) => void, options?: ReadOptions) => {
     if (isDemoMode()) {
       const data = demoStore.getRawOrders();
       onCachedData?.(data);
       return data;
     }
-    return request('/api/GetOrderList', `{MobileNo:'${internalId}'}`, 'POST', onCachedData);
+    return request('/api/GetOrderList', `{MobileNo:'${internalId}'}`, 'POST', onCachedData, options);
   },
   getOrderItems: (orderId: string): Promise<any> => {
     if (isDemoMode()) {

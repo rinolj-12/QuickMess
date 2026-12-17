@@ -348,7 +348,8 @@ export const MenuFilterBar = React.memo(function MenuFilterBar({
             styles.chip,
             compact && styles.chipCompact,
             styles.dietaryPill,
-            { backgroundColor: 'transparent', borderColor: 'transparent', borderWidth: 0 },
+            // Fills the pill: the labels are absolutely positioned, so they give it no width of its own
+            { flexGrow: 1, backgroundColor: 'transparent', borderColor: 'transparent', borderWidth: 0 },
           ]}
           onPress={handleDietaryPress}
           accessibilityLabel="Cycle dietary filter"

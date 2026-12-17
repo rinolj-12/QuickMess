@@ -1,4 +1,4 @@
-import React, { startTransition, useState, useEffect, useCallback, useMemo, useRef, useContext, useSyncExternalStore } from 'react';
+import React, { startTransition, useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef, useContext, useSyncExternalStore } from 'react';
 import { Animated, AppState, BackHandler, InteractionManager, Keyboard, PanResponder, ScrollView, View, Text, StyleSheet, FlatList, ActivityIndicator, TextInput, Platform, Pressable, UIManager, useWindowDimensions } from 'react-native';
 import { Gesture, GestureDetector, type NativeGesture } from 'react-native-gesture-handler';
 import { AccentBarRefreshIndicator, useJellyPullToRefresh } from '../components/JellyPullToRefresh';
@@ -38,6 +38,16 @@ import {
   type ReorderOrderItem,
 } from '../utils/reorder';
 import { toDisplayTitleCase } from '../utils/displayFormat';
+import { publishCart, useCartQuantity } from '../utils/cartQuantities';
+import { FERRIS_REST, ferrisCardStyle } from '../utils/ferrisMotion';
+import {
+  fitCartToStock,
+  forEachLimited,
+  formatBalance,
+  mapMenuResponse,
+  reuseArray,
+  reuseUnchangedItems,
+} from '../utils/menuItems';
 import { syncQuickMessWidget } from '../utils/widgetSync';
 import {
   extractMenuCategories,
@@ -59,12 +69,13 @@ import {
   hapticConfirm,
   hapticDeep,
   hapticDetent,
-  hapticLight,
   hapticMedium,
-  hapticSuccess,
+  hapticSoftFall,
   hapticTap,
+  hapticTick,
   hapticToggleOn,
 } from '../utils/haptics';
+import { PopIn } from '../components/PopIn';
 import Reanimated, {
   cancelAnimation,
   Easing,
@@ -185,7 +196,6 @@ type HomeStyles = ReturnType<typeof createStyles>;
 
 interface HomeMenuCardProps {
   item: any;
-  qty: number;
   isFav: boolean;
   isDark: boolean;
   styles: HomeStyles;
@@ -278,9 +288,9 @@ const FerrisMenuCard = React.memo(function FerrisMenuCard({
   safeBottom,
   reduceMotion,
   ferrisDisabled,
-  isActivePage,
+  activeSlotIdxVal,
+  slotIndex,
   item,
-  qty,
   isFav,
   isDark,
   styles,
@@ -296,53 +306,35 @@ const FerrisMenuCard = React.memo(function FerrisMenuCard({
   safeBottom: number;
   reduceMotion: boolean;
   ferrisDisabled: boolean;
-  isActivePage: boolean;
+  activeSlotIdxVal: SharedValue<number>;
+  slotIndex: number;
 }) {
   const cellLayout = useContext(HomeCellLayoutContext);
   const ferrisStyle = useAnimatedStyle(() => {
     const flatListH = viewportHeightVal.value;
-    if (reduceMotion || ferrisDisabled || !isActivePage || flatListH <= 0) {
-      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
+    if (reduceMotion || ferrisDisabled || activeSlotIdxVal.value !== slotIndex || flatListH <= 0) {
+      return FERRIS_REST;
     }
     const hasMeasuredCell =
       cellLayout &&
       cellLayout.cellY.value >= 0 &&
       cellLayout.cellIndex.value === index;
-    const exactCardH =
+    const cardHeight =
       hasMeasuredCell && cellLayout.cellH.value > 12
         ? cellLayout.cellH.value - 10
         : ESTIMATED_MENU_CARD_HEIGHT;
-    const cellY = hasMeasuredCell
+    const cardTop = hasMeasuredCell
       ? cellLayout.cellY.value
       : totalHeaderHeight + 10 + index * (ESTIMATED_MENU_CARD_HEIGHT + 10);
-    const scrollY = scrollYVal.value;
-    if (cellY + exactCardH < scrollY - 40 || cellY > scrollY + flatListH + 40) {
-      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
-    }
-    const cardCenterY = cellY + exactCardH * 0.5 - scrollY;
     const visibleTop = Math.max(10, totalHeaderHeight - headerClampVal.value);
     const visibleBottom = Math.max(visibleTop + 120, flatListH - (safeBottom + 76));
-    const viewCenter = (visibleTop + visibleBottom) * 0.5;
-    const halfSpan = Math.max(120, (visibleBottom - visibleTop) * 0.5);
-    const norm = Math.min(1, Math.abs(cardCenterY - viewCenter) / halfSpan);
-    if (norm <= 0.65) {
-      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
-    }
-    const edge = (norm - 0.65) / 0.35;
-    const scale = interpolate(edge, [0, 1], [1, 0.90], Extrapolation.CLAMP);
-    const opacity = interpolate(edge, [0, 1], [1, 0.72], Extrapolation.CLAMP);
-    const ty = (cardCenterY < viewCenter ? -1 : 1) * edge * edge * 5;
-    return {
-      opacity,
-      transform: [{ scale }, { translateY: ty }],
-    };
+    return ferrisCardStyle(cardTop, cardHeight, scrollYVal.value, flatListH, visibleTop, visibleBottom);
   });
 
   return (
     <Reanimated.View style={ferrisStyle}>
       <HomeMenuCard
         item={item}
-        qty={qty}
         isFav={isFav}
         isDark={isDark}
         styles={styles}
@@ -392,11 +384,68 @@ const SoldOutToggleRow = React.memo(function SoldOutToggleRow({
   );
 });
 
+const SlotUnavailable = React.memo(function SlotUnavailable({
+  failed,
+  iconColor,
+  styles,
+  onRetry,
+}: {
+  failed: boolean;
+  iconColor: string;
+  styles: HomeStyles;
+  onRetry: () => void;
+}) {
+  return (
+    <View style={[styles.sessionClosedHeroInner, { width: '100%' }]}>
+      <View style={styles.sessionClosedIconWrap}>
+        <Ionicons
+          name={failed ? 'cloud-offline-outline' : 'time-outline'}
+          size={38}
+          color={iconColor}
+        />
+      </View>
+      <Text style={styles.sessionClosedTitle}>
+        {failed ? "Couldn't load the menu" : 'Session not started'}
+      </Text>
+      <Text style={styles.sessionClosedSub}>
+        {failed
+          ? 'Check your connection and try again.'
+          : 'This slot is not open for ordering right now.'}
+      </Text>
+      {failed && (
+        <ScalePressable style={[styles.addButton, { marginTop: 16 }]} onPress={onRetry}>
+          <Text style={styles.addText}>TRY AGAIN</Text>
+        </ScalePressable>
+      )}
+    </View>
+  );
+});
+
 const EMPTY_LIST_ITEMS: any[] = [];
+const EMPTY_REORDER_ITEMS: ReorderOrderItem[] = [];
+
+function toReorderItems(res: unknown): ReorderOrderItem[] {
+  if (!Array.isArray(res)) return [];
+  return res
+    .map((d: any) => ({
+      name: String(d.itmdes || d.name || '').trim(),
+      quantity: Number(d.pqty ?? d.qty ?? 1) || 1,
+      price: Number(d.rt ?? d.itot ?? 0) || 0,
+    }))
+    .filter((d) => d.name.length > 0);
+}
+
+/** Returns `prev` when both objects hold the same values, so memoized children can skip work. */
+function keepIfEqual<T extends object>(prev: T | undefined, next: T): T {
+  if (!prev) return next;
+  const keys = Object.keys(next) as (keyof T)[];
+  return keys.length === Object.keys(prev).length && keys.every((k) => Object.is(prev[k], next[k]))
+    ? prev
+    : next;
+}
 
 const HomeMenuCard = React.memo(function HomeMenuCard({
   item,
-  qty,
   isFav,
   isDark,
   styles,
@@ -404,20 +453,27 @@ const HomeMenuCard = React.memo(function HomeMenuCard({
   onAddToCart,
   onRemoveFromCart,
 }: HomeMenuCardProps) {
+  const qty = useCartQuantity(String(item.pid));
   const showStockStrip = item.stockQty > 0 && item.stockQty < 999;
   const stockTheme = showStockStrip ? getStockStripTheme(item.stockQty, isDark) : null;
   const imageSource = useMemo(() => (item.img ? { uri: item.img } : undefined), [item.img]);
+  const [failedImg, setFailedImg] = useState<string | null>(null);
+  const showImageFallback = !item.img || failedImg === item.img;
 
   const handleStarPress = useCallback(() => {
-    hapticLight();
+    if (isFav) hapticTick();
+    else hapticToggleOn();
     onToggleFavorite(item.ides || '');
-  }, [item.ides, onToggleFavorite]);
+  }, [isFav, item.ides, onToggleFavorite]);
 
   const handleRemovePress = useCallback(() => {
+    if (qty <= 1) hapticSoftFall();
+    else hapticTick();
     onRemoveFromCart(item);
-  }, [item, onRemoveFromCart]);
+  }, [item, onRemoveFromCart, qty]);
 
   const handleAddPress = useCallback(() => {
+    hapticToggleOn();
     onAddToCart(item);
   }, [item, onAddToCart]);
 
@@ -435,7 +491,13 @@ const HomeMenuCard = React.memo(function HomeMenuCard({
             allowDownscaling={true}
             priority="low"
             transition={0}
+            onError={() => setFailedImg(item.img ?? null)}
           />
+          {showImageFallback ? (
+            <View style={styles.imageFallback} pointerEvents="none">
+              <Ionicons name="fast-food-outline" size={24} color={isDark ? '#71717A' : '#A1A1AA'} />
+            </View>
+          ) : null}
           <ScalePressable
             style={styles.favBadge}
             onPress={handleStarPress}
@@ -443,11 +505,13 @@ const HomeMenuCard = React.memo(function HomeMenuCard({
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             accessibilityLabel={isFav ? 'Remove from favorites' : 'Add to favorites'}
           >
-            <Ionicons
-              name={isFav ? 'star' : 'star-outline'}
-              size={13}
-              color={isFav ? '#F59E0B' : '#E2E8F0'}
-            />
+            <PopIn trigger={isFav} itemKey={String(item.pid)}>
+              <Ionicons
+                name={isFav ? 'star' : 'star-outline'}
+                size={13}
+                color={isFav ? '#F59E0B' : '#E2E8F0'}
+              />
+            </PopIn>
           </ScalePressable>
         </View>
 
@@ -471,33 +535,35 @@ const HomeMenuCard = React.memo(function HomeMenuCard({
           <Text style={styles.itemPrice} numberOfLines={1}>
             {formatRupeePrice(item.rt)}
           </Text>
-          {item.stockQty <= 0 ? (
-            <Text style={styles.outOfStockText}>Out of Stock</Text>
-          ) : qty > 0 ? (
-            <View style={styles.qtyContainer}>
-              <ScalePressable style={styles.qtyBtn} haptic="light" onPress={handleRemovePress}>
-                <Text style={styles.qtyText}>-</Text>
+          <PopIn trigger={qty > 0} itemKey={String(item.pid)}>
+            {item.stockQty <= 0 ? (
+              <Text style={styles.outOfStockText}>Out of Stock</Text>
+            ) : qty > 0 ? (
+              <View style={styles.qtyContainer}>
+                <ScalePressable style={styles.qtyBtn} haptic="none" onPress={handleRemovePress}>
+                  <Text style={styles.qtyText}>-</Text>
+                </ScalePressable>
+                <RollingNumber
+                  value={String(qty)}
+                  resetKey={item.pid ? String(item.pid) : undefined}
+                  duration={220}
+                  textStyle={styles.qtyValue}
+                  containerStyle={{ marginHorizontal: 3 }}
+                />
+                <ScalePressable style={styles.qtyBtn} haptic="none" onPress={handleAddPress}>
+                  <Text style={styles.qtyText}>+</Text>
+                </ScalePressable>
+              </View>
+            ) : (
+              <ScalePressable
+                style={styles.addButton}
+                haptic="none"
+                onPress={handleAddPress}
+              >
+                <Text style={styles.addText}>ADD</Text>
               </ScalePressable>
-              <RollingNumber
-                value={String(qty)}
-                resetKey={item.pid ? String(item.pid) : undefined}
-                duration={220}
-                textStyle={styles.qtyValue}
-                containerStyle={{ marginHorizontal: 3 }}
-              />
-              <ScalePressable style={styles.qtyBtn} haptic="light" onPress={handleAddPress}>
-                <Text style={styles.qtyText}>+</Text>
-              </ScalePressable>
-            </View>
-          ) : (
-            <ScalePressable
-              style={styles.addButton}
-              haptic="light"
-              onPress={handleAddPress}
-            >
-              <Text style={styles.addText}>ADD</Text>
-            </ScalePressable>
-          )}
+            )}
+          </PopIn>
         </View>
       </View>
 
@@ -752,6 +818,8 @@ interface SlotPagerPageProps {
   isPageLoading: boolean;
   page: {
     loaded: boolean;
+    failed: boolean;
+    menuItems: any[];
     closed: boolean;
     filtered: any[];
     lastOrder: ReturnType<typeof findLastOrderForSlot>;
@@ -765,14 +833,13 @@ interface SlotPagerPageProps {
   isDark: boolean;
   colors: AppThemeColors;
   styles: HomeStyles;
-  cart: any;
   favoritesSet: Set<string>;
   totalHeaderHeight: number;
   pinnedHeight: number;
   safeTop: number;
   safeBottom: number;
   keyboardHeight: number;
-  cartTotalItems: number;
+  hasCartItems: boolean;
   windowHeight: number;
   listViewportHeight: number;
   activeSlotIdxVal: SharedValue<number>;
@@ -809,14 +876,13 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
   isDark,
   colors,
   styles,
-  cart,
   favoritesSet,
   totalHeaderHeight,
   pinnedHeight,
   safeTop,
   safeBottom,
   keyboardHeight,
-  cartTotalItems,
+  hasCartItems,
   windowHeight,
   listViewportHeight,
   activeSlotIdxVal,
@@ -999,8 +1065,8 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
   }, []);
 
   const listExtraData = useMemo(
-    () => ({ cart, favoritesSet, isDark, showOpenOutOfStock }),
-    [cart, favoritesSet, isDark, showOpenOutOfStock],
+    () => ({ favoritesSet, isDark, showOpenOutOfStock }),
+    [favoritesSet, isDark, showOpenOutOfStock],
   );
 
   const handleListRef = useCallback(
@@ -1031,7 +1097,6 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
         );
       }
 
-      const qty = cart[item.pid]?.quantity || 0;
       const isFav = isFavoriteItem(item, favoritesSet);
       return (
         <FerrisMenuCard
@@ -1043,9 +1108,9 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
           safeBottom={safeBottom}
           reduceMotion={reduceMotion}
           ferrisDisabled={ferrisDisabled}
-          isActivePage={isActivePage}
+          activeSlotIdxVal={activeSlotIdxVal}
+          slotIndex={slotIndex}
           item={item}
-          qty={qty}
           isFav={isFav}
           isDark={isDark}
           styles={styles}
@@ -1056,13 +1121,13 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
       );
     },
     [
-      cart,
       colors.accent,
       colors.textSecondary,
       favoritesSet,
       ferrisDisabled,
       headerClampVal,
-      isActivePage,
+      activeSlotIdxVal,
+      slotIndex,
       isDark,
       listHeightVal,
       onAddToCart,
@@ -1125,19 +1190,12 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
         )}
         {page.closed && !isPageLoading && (
           <View style={{ paddingHorizontal: 16, paddingTop: 28, paddingBottom: 16, alignItems: 'center' }}>
-            <View style={[styles.sessionClosedHeroInner, { width: '100%' }]}>
-              <View style={styles.sessionClosedIconWrap}>
-                <Ionicons
-                  name="time-outline"
-                  size={38}
-                  color={colors.textSecondary}
-                />
-              </View>
-              <Text style={styles.sessionClosedTitle}>Session not started</Text>
-              <Text style={styles.sessionClosedSub}>
-                This slot is not open for ordering right now.
-              </Text>
-            </View>
+            <SlotUnavailable
+              failed={page.failed}
+              iconColor={colors.textSecondary}
+              styles={styles}
+              onRetry={onRefresh}
+            />
           </View>
         )}
       </View>
@@ -1152,6 +1210,8 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
       onDismissReorder,
       onReorderAddToCart,
       page.activeReorderItems,
+      page.failed,
+      onRefresh,
       page.closed,
       page.lastOrder,
       page.reorderEval,
@@ -1253,12 +1313,12 @@ const SlotPagerPage = React.memo(function SlotPagerPage({
         paddingBottom:
           keyboardHeight > 0
             ? keyboardHeight + 96
-            : cartTotalItems > 0
+            : hasCartItems
               ? safeBottom + 172
               : safeBottom + 108,
       },
     ],
-    [cartTotalItems, keyboardHeight, safeBottom, styles.listContent, totalHeaderHeight],
+    [hasCartItems, keyboardHeight, safeBottom, styles.listContent, totalHeaderHeight],
   );
 
   return (
@@ -1317,6 +1377,7 @@ export default function HomeScreen() {
   const safeBottom = Math.max(insets.bottom, 12);
   const demoMode = useDemoMode();
   const [balance, setBalance] = useState<string | null>(null);
+  const [balanceFailed, setBalanceFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [isResumeSyncing, setIsResumeSyncing] = useState(false);
   const [selectedSession, setSelectedSession] = useState<string | null>(() => {
@@ -1347,14 +1408,16 @@ export default function HomeScreen() {
   type SlotMenuState = {
     items: any[];
     loaded: boolean;
+    /** The last request failed and there was no earlier menu to keep showing. */
+    failed: boolean;
     hasExplicitInStock: boolean;
     hasAnyInStock: boolean;
   };
   const [slotMenuById, setSlotMenuById] = useState<Record<SessionId, SlotMenuState>>({
-    '1': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
-    '2': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
-    '3': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
-    '4': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
+    '1': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
+    '2': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
+    '3': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
+    '4': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
   });
   const slotMenuByIdRef = useRef(slotMenuById);
   slotMenuByIdRef.current = slotMenuById;
@@ -1403,6 +1466,7 @@ export default function HomeScreen() {
   favoritesRef.current = favorites;
   const cartRef = useRef<any>(cart);
   cartRef.current = cart;
+  useLayoutEffect(() => publishCart(cart), [cart]);
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [customFilters, setCustomFilters] = useState<CustomFilterChip[]>(() => [
     ...DEFAULT_CUSTOM_FILTERS,
@@ -2028,26 +2092,24 @@ export default function HomeScreen() {
       }
     }
 
-    for (const orderId of candidateOrderIds) {
-      if (fetchedReorderOrderIdsRef.current.has(orderId)) continue;
-      fetchedReorderOrderIdsRef.current.add(orderId);
-      void api
-        .getOrderItems(orderId)
-        .then((res) => {
-          if (!Array.isArray(res)) return;
-          const mapped: ReorderOrderItem[] = res
-            .map((d: any) => ({
-              name: String(d.itmdes || d.name || '').trim(),
-              quantity: Number(d.pqty ?? d.qty ?? 1) || 1,
-              price: Number(d.rt ?? d.itot ?? 0) || 0,
-            }))
-            .filter((d) => d.name.length > 0);
-          if (mapped.length > 0) {
-            setReorderItemsByOrderId((prev) => ({ ...prev, [orderId]: mapped }));
-          }
-        })
-        .catch(() => {});
-    }
+    const missing = [...candidateOrderIds].filter((id) => !fetchedReorderOrderIdsRef.current.has(id));
+    if (missing.length === 0) return undefined;
+
+    // Waits until the screen has settled, then commits every result at once: a commit per order
+    // would re-render Home up to 20 times while the user starts scrolling.
+    const timer = setTimeout(() => {
+      const switchEpoch = getAccountSwitchEpoch();
+      for (const id of missing) fetchedReorderOrderIdsRef.current.add(id);
+      const loaded: Record<string, ReorderOrderItem[]> = {};
+      void forEachLimited(missing, 3, async (orderId) => {
+        const items = toReorderItems(await api.getOrderItems(orderId));
+        if (items.length > 0) loaded[orderId] = items;
+      }).then(() => {
+        if (getAccountSwitchEpoch() !== switchEpoch || Object.keys(loaded).length === 0) return;
+        startTransition(() => setReorderItemsByOrderId((prev) => ({ ...prev, ...loaded })));
+      });
+    }, 400);
+    return () => clearTimeout(timer);
   }, [activeSlotId, historyOrders]);
 
   const slotPurchaseStats = useMemo(() => {
@@ -2087,33 +2149,6 @@ export default function HomeScreen() {
     [activeSlotId, syncedNow, hasOrderedSlotToday],
   );
 
-  useEffect(() => {
-    const now = getSyncedUtcDate();
-    for (const s of SESSIONS) {
-      const slotId = s.id as SessionId;
-      const lastOrd = findLastOrderForSlot(historyOrders, slotId, now);
-      const orderId = lastOrd?.order.orderId;
-      if (!orderId || fetchedReorderOrderIdsRef.current.has(orderId)) continue;
-      fetchedReorderOrderIdsRef.current.add(orderId);
-      void api
-        .getOrderItems(orderId)
-        .then((res) => {
-          if (!Array.isArray(res)) return;
-          const mapped: ReorderOrderItem[] = res
-            .map((d: any) => ({
-              name: String(d.itmdes || d.name || '').trim(),
-              quantity: Number(d.pqty ?? d.qty ?? 1) || 1,
-              price: Number(d.rt ?? d.itot ?? 0) || 0,
-            }))
-            .filter((d) => d.name.length > 0);
-          if (mapped.length > 0) {
-            setReorderItemsByOrderId((prev) => ({ ...prev, [orderId]: mapped }));
-          }
-        })
-        .catch(() => {});
-    }
-  }, [historyOrders]);
-
   const activeReorderItems = lastOrderForSlot
     ? reorderItemsByOrderId[lastOrderForSlot.order.orderId] ?? []
     : [];
@@ -2122,11 +2157,11 @@ export default function HomeScreen() {
     [activeReorderItems, items],
   );
 
-  const handleReorderAddToCart = (
+  const handleReorderAddToCart = useCallback((
     entries: Array<{ orderItem: ReorderOrderItem; menuItem: any }>,
   ) => {
     if (entries.length === 0) return;
-    const newCart = { ...cart };
+    const newCart = { ...cartRef.current };
     for (const { orderItem, menuItem } of entries) {
       const pid = menuItem.pid;
       if (!pid) continue;
@@ -2138,14 +2173,15 @@ export default function HomeScreen() {
         quantity: Math.min(maxStock, existing.quantity + Math.max(1, orderItem.quantity)),
       };
     }
+    cartRef.current = newCart;
     setCart(newCart);
     updateCart(newCart);
-    showDialog({
+    showDialogRef.current({
       title: 'Added to Cart',
       message: `Added ${entries.length} item(s) to your cart.`,
       tone: 'success',
     });
-  };
+  }, []);
 
 
 
@@ -2193,21 +2229,22 @@ export default function HomeScreen() {
       const session = getSession();
       const snap = walletStore.getSnapshot();
       if (snap.loaded && snap.balance !== null) {
-        const cachedBal = `₹${snap.balance}.00`;
+        const cachedBal = formatBalance(snap.balance);
         setBalance((prev) => (prev === null ? cachedBal : prev));
       }
       const nextNumeric = await walletStore.refresh(session.regNo, { force });
       if (getAccountSwitchEpoch() !== switchEpoch) return;
       if (nextNumeric !== null) {
-        const nextBal = `₹${nextNumeric}.00`;
+        const nextBal = formatBalance(nextNumeric);
         setBalance((prev) => (prev === nextBal ? prev : nextBal));
+        setBalanceFailed(false);
       } else {
-        setBalance((prev) => (prev === null ? '₹0.00' : prev));
+        setBalanceFailed(true);
       }
     } catch (e) {
       if (getAccountSwitchEpoch() !== switchEpoch) return;
       console.error(e);
-      setBalance((prev) => (prev === null ? '₹0.00' : prev));
+      setBalanceFailed(true);
     }
   }, []);
 
@@ -2400,13 +2437,7 @@ export default function HomeScreen() {
               .getOrderItems(targetLastOrderId)
               .then((res) => {
                 if (!Array.isArray(res)) return null;
-                const mapped: ReorderOrderItem[] = res
-                  .map((d: any) => ({
-                    name: String(d.itmdes || d.name || '').trim(),
-                    quantity: Number(d.pqty ?? d.qty ?? 1) || 1,
-                    price: Number(d.rt ?? d.itot ?? 0) || 0,
-                  }))
-                  .filter((d) => d.name.length > 0);
+                const mapped = toReorderItems(res);
                 return mapped.length > 0 ? { [targetLastOrderId]: mapped } : null;
               })
               .catch(() => null),
@@ -2428,24 +2459,7 @@ export default function HomeScreen() {
         ]);
         if (getAccountSwitchEpoch() !== switchEpoch) return;
 
-        const rawMapped = res && Array.isArray(res)
-          ? res.map(item => ({
-              ...item,
-              pid: (item.meitid || item.pid)?.toString(),
-              ides: item.meitdes || item.ides || item.dispname,
-              rt: item.retrt || item.rt,
-              skid: item.skuid,
-              tb: item.tb,
-              sname: item.odtdes,
-              type: item.type,
-              dtstr: item.dtstr,
-              ldes: item.dispname,
-              stockQty: item.StockQty !== undefined ? item.StockQty : 999,
-              img: isDemoMode()
-                ? undefined
-                : `https://vit-proodle.expertsoftsys.com/images/${item.meitid || item.pid}.jpg`
-            }))
-          : [];
+        const rawMapped = mapMenuResponse(res, { withImages: !isDemoMode() });
 
         const hasExplicitInStock = rawMapped.some(
           (it: any) => it.StockQty !== undefined && Number(it.StockQty) > 0,
@@ -2462,15 +2476,16 @@ export default function HomeScreen() {
           items: slotItems,
           closed: nextSessionNotOpen,
         };
-        setSlotMenuById((prev) => ({
-          ...prev,
-          [sid]: {
-            items: slotItems,
+        setSlotMenuById((prev) => {
+          const next = keepIfEqual(prev[sid], {
+            items: reuseUnchangedItems(prev[sid].items, slotItems),
             loaded: true,
+            failed: false,
             hasExplicitInStock,
             hasAnyInStock,
-          },
-        }));
+          });
+          return next === prev[sid] ? prev : { ...prev, [sid]: next };
+        });
         if (sid === (selectedSessionRef.current as SessionId) || committedSlotIdRef.current === null) {
           committedSlotIdRef.current = sid;
           setCommittedSlotId(sid);
@@ -2483,21 +2498,22 @@ export default function HomeScreen() {
         }
       } catch (e) {
         console.error(e);
-        const fallbackItems: any[] = [];
-
-        slotItemsCacheRef.current[sid] = {
-          items: fallbackItems,
-          closed: true,
-        };
-        setSlotMenuById((prev) => ({
-          ...prev,
-          [sid]: {
-            items: fallbackItems,
-            loaded: true,
-            hasExplicitInStock: false,
-            hasAnyInStock: false,
-          },
-        }));
+        if (getAccountSwitchEpoch() !== switchEpoch) return;
+        // Keep showing the last menu; only a meal that never loaded falls back to the error state
+        if (!slotMenuByIdRef.current[sid]?.loaded || slotMenuByIdRef.current[sid]?.failed) {
+          const fallbackItems: any[] = [];
+          slotItemsCacheRef.current[sid] = { items: fallbackItems, closed: true };
+          setSlotMenuById((prev) => ({
+            ...prev,
+            [sid]: {
+              items: fallbackItems,
+              loaded: true,
+              failed: true,
+              hasExplicitInStock: false,
+              hasAnyInStock: false,
+            },
+          }));
+        }
         if (sid === (selectedSessionRef.current as SessionId) || committedSlotIdRef.current === null) {
           committedSlotIdRef.current = sid;
           setCommittedSlotId(sid);
@@ -2640,24 +2656,7 @@ export default function HomeScreen() {
       void Promise.allSettled(
         missingSlots.map(async (slotId) => {
           const res = await api.getMenu(slotId, session.internalId, dateStr, false);
-          const rawMapped = Array.isArray(res)
-            ? res.map((item) => ({
-                ...item,
-                pid: (item.meitid || item.pid)?.toString(),
-                ides: item.meitdes || item.ides || item.dispname,
-                rt: item.retrt || item.rt,
-                skid: item.skuid,
-                tb: item.tb,
-                sname: item.odtdes,
-                type: item.type,
-                dtstr: item.dtstr,
-                ldes: item.dispname,
-                stockQty: item.StockQty !== undefined ? item.StockQty : 999,
-                img: isDemoMode()
-                  ? undefined
-                  : `https://vit-proodle.expertsoftsys.com/images/${item.meitid || item.pid}.jpg`,
-              }))
-            : [];
+          const rawMapped = mapMenuResponse(res, { withImages: !isDemoMode() });
           const hasExplicitInStock = rawMapped.some(
             (it: any) => it.StockQty !== undefined && Number(it.StockQty) > 0,
           );
@@ -2678,6 +2677,7 @@ export default function HomeScreen() {
                   [slotId]: {
                     items: slotItems,
                     loaded: true,
+                    failed: false,
                     hasExplicitInStock,
                     hasAnyInStock,
                   },
@@ -2693,14 +2693,24 @@ export default function HomeScreen() {
     hapticMedium();
     setRefreshing(true);
     setSearchQuery('');
-    setCart({});
-    updateCart({});
     await Promise.all([
       fetchBalance(true),
       ordersStore.refresh(getSession().internalId, { force: true }),
       fetchMenu(selectedSession || '1', true, true),
       new Promise(resolve => setTimeout(resolve, 450)),
     ]);
+    const freshMenu = slotItemsCacheRef.current[(selectedSession || '1') as SessionId]?.items ?? [];
+    const fittedCart = fitCartToStock(cartRef.current, freshMenu);
+    if (fittedCart !== cartRef.current) {
+      cartRef.current = fittedCart;
+      setCart(fittedCart);
+      updateCart(fittedCart);
+      showDialogRef.current({
+        title: 'Cart Updated',
+        message: 'Some items in your cart sold out, so their quantities were reduced.',
+        tone: 'warning',
+      });
+    }
     setRefreshing(false);
     setPollResetNonce((n) => n + 1);
   };
@@ -2810,10 +2820,10 @@ export default function HomeScreen() {
     reorderItemsByOrderIdRef.current = {};
     setReorderItemsByOrderId({});
     setSlotMenuById({
-      '1': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
-      '2': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
-      '3': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
-      '4': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
+      '1': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
+      '2': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
+      '3': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
+      '4': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
     });
     setCart(getCart());
     setBalance(null);
@@ -2863,10 +2873,10 @@ export default function HomeScreen() {
       reorderItemsByOrderIdRef.current = {};
       setReorderItemsByOrderId({});
       setSlotMenuById({
-        '1': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
-        '2': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
-        '3': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
-        '4': { items: [], loaded: false, hasExplicitInStock: false, hasAnyInStock: false },
+        '1': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
+        '2': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
+        '3': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
+        '4': { items: [], loaded: false, failed: false, hasExplicitInStock: false, hasAnyInStock: false },
       });
       setCart(getCart());
       setBalance(null);
@@ -3007,7 +3017,7 @@ export default function HomeScreen() {
                 />
               ) : (
                 <Text style={styles.balanceValue}>
-                  {balance !== null ? '₹••••' : 'Loading...'}
+                  {balance !== null ? '₹••••' : balanceFailed ? 'Unavailable' : 'Loading...'}
                 </Text>
               )}
             </View>
@@ -3094,6 +3104,7 @@ export default function HomeScreen() {
       committedSlotIdRef.current = nextSlotId;
       setCommittedSlotId(nextSlotId);
       if (didSlotChange) {
+        if (isUserDraggingSlotPagerRef.current) hapticDetent();
         flatListRefs.current[nextSlotId]?.scrollToOffset({ offset: 0, animated: false });
         scrollYReanim.value = 0;
         lastScrollY.value = 0;
@@ -3309,8 +3320,8 @@ export default function HomeScreen() {
   }, [closeSearch, drawerOpen, isSearchMode]);
 
   const searchExtraData = useMemo(
-    () => ({ cart, favoritesSet, isDark }),
-    [cart, favoritesSet, isDark],
+    () => ({ favoritesSet, isDark }),
+    [favoritesSet, isDark],
   );
 
   const searchOverlayItems = useMemo(() => {
@@ -3349,12 +3360,10 @@ export default function HomeScreen() {
 
   const renderSearchItem = useCallback(
     ({ item }: { item: any }) => {
-      const qty = cart[item.pid]?.quantity || 0;
       const isFav = isFavoriteItem(item, favoritesSet);
       return (
         <HomeMenuCard
           item={item}
-          qty={qty}
           isFav={isFav}
           isDark={isDark}
           styles={styles}
@@ -3364,7 +3373,7 @@ export default function HomeScreen() {
         />
       );
     },
-    [addToCart, cart, favoritesSet, handleToggleFavorite, isDark, removeFromCart, styles],
+    [addToCart, favoritesSet, handleToggleFavorite, isDark, removeFromCart, styles],
   );
 
   useEffect(() => {
@@ -3385,25 +3394,15 @@ export default function HomeScreen() {
   const activeSlotTitle =
     SESSIONS.find((s) => s.id === activeSlotId)?.title ?? 'Slot';
 
+  const slotPagesCacheRef = useRef<Partial<Record<SessionId, SlotPagerPageProps['page']>>>({});
   const slotPagesData = useMemo(() => {
-    const out = {} as Record<
-      SessionId,
-      {
-        loaded: boolean;
-        closed: boolean;
-        filtered: any[];
-        lastOrder: ReturnType<typeof findLastOrderForSlot>;
-        suggestionVis: ReturnType<typeof getSlotSuggestionVisibility>;
-        activeReorderItems: ReorderOrderItem[];
-        reorderEval: ReturnType<typeof evaluateReorderAvailability> | null;
-        showReorderSuggestion: boolean;
-      }
-    >;
+    const out = {} as Record<SessionId, SlotPagerPageProps['page']>;
     for (const s of SESSIONS) {
       const slotId = s.id as SessionId;
       const state = slotMenuById[slotId];
+      const prev = slotPagesCacheRef.current[slotId];
       const closed = computeSlotClosed(slotId, state, syncedNow);
-      const filtered = sortFavoritesAndPurchaseRank(
+      const sorted = sortFavoritesAndPurchaseRank(
         filterMenuItems(state.items, {
           query: '',
           customFilter: activeCustomFilter,
@@ -3414,12 +3413,23 @@ export default function HomeScreen() {
         favoritesSet,
         slotPurchaseStats,
       );
+      const filtered = reuseArray(prev?.filtered, sorted);
       const hasOrderedToday = hasOrderForSlotToday(historyOrders, slotId, syncedNow);
-      const lastOrder = findLastOrderForSlot(historyOrders, slotId, syncedNow);
-      const suggestionVis = getSlotSuggestionVisibility(slotId, syncedNow, hasOrderedToday);
-      const activeReorder = lastOrder ? reorderItemsByOrderId[lastOrder.order.orderId] ?? [] : [];
+      const foundOrder = findLastOrderForSlot(historyOrders, slotId, syncedNow);
+      const lastOrder = foundOrder ? keepIfEqual(prev?.lastOrder ?? undefined, foundOrder) : foundOrder;
+      const suggestionVis = keepIfEqual(
+        prev?.suggestionVis,
+        getSlotSuggestionVisibility(slotId, syncedNow, hasOrderedToday),
+      );
+      const activeReorder = lastOrder ? reorderItemsByOrderId[lastOrder.order.orderId] ?? EMPTY_REORDER_ITEMS : EMPTY_REORDER_ITEMS;
       const evalRes =
-        activeReorder.length > 0 ? evaluateReorderAvailability(activeReorder, state.items) : null;
+        activeReorder.length === 0
+          ? null
+          : prev?.reorderEval &&
+              prev.activeReorderItems === activeReorder &&
+              prev.menuItems === state.items
+            ? prev.reorderEval
+            : evaluateReorderAvailability(activeReorder, state.items);
       const showReorder =
         suggestionVis.visible &&
         !!lastOrder &&
@@ -3428,8 +3438,10 @@ export default function HomeScreen() {
         activeReorder.length > 0 &&
         !dismissedReorderOrderIds[lastOrder.order.orderId];
 
-      out[slotId] = {
+      out[slotId] = keepIfEqual(prev, {
         loaded: state.loaded,
+        failed: state.failed,
+        menuItems: state.items,
         closed,
         filtered,
         lastOrder,
@@ -3437,8 +3449,9 @@ export default function HomeScreen() {
         activeReorderItems: activeReorder,
         reorderEval: evalRes,
         showReorderSuggestion: showReorder,
-      };
+      });
     }
+    slotPagesCacheRef.current = out;
     return out;
   }, [
     activeCustomFilter,
@@ -3460,7 +3473,8 @@ export default function HomeScreen() {
     prevSearchModeRef.current = isSearchMode;
   }, [isSearchMode, searchFocusProgress]);
   const searchOverlayTopStyle = useAnimatedStyle(() => ({
-    top: totalHeaderHeightVal.value - headerClampVal.value,
+    // Follows the header only while visible: `top` forces a layout pass on every scroll frame
+    top: totalHeaderHeightVal.value - (searchOverlayOpacity.value > 0 ? headerClampVal.value : 0),
   }));
 
   useEffect(() => {
@@ -3688,14 +3702,13 @@ export default function HomeScreen() {
                     isDark={isDark}
                     colors={colors}
                     styles={styles}
-                    cart={cart}
                     favoritesSet={favoritesSet}
                     totalHeaderHeight={totalHeaderHeight}
                     pinnedHeight={pinnedHeight}
                     safeTop={safeTop}
                     safeBottom={safeBottom}
                     keyboardHeight={keyboardHeight}
-                    cartTotalItems={cartTotalItems}
+                    hasCartItems={cartTotalItems > 0}
                     windowHeight={windowHeight}
                     listViewportHeight={listViewportHeight}
                     activeSlotIdxVal={activeSlotIdxVal}
@@ -3764,7 +3777,6 @@ export default function HomeScreen() {
                 keyboardDismissMode="on-drag"
                 showsVerticalScrollIndicator={false}
                 contentContainerStyle={{
-                  paddingHorizontal: 14,
                   paddingTop: 10,
                   paddingBottom: keyboardHeight > 0 ? keyboardHeight + 96 : safeBottom + 108,
                 }}
@@ -4193,8 +4205,8 @@ export default function HomeScreen() {
                       {getSession().regNo}
                     </Text>
                   ) : null}
-                  <Text style={styles.drawerBalancePill}>
-                    {privacyBalance ? '₹•••• • ₹•••/day' : `${balance ?? '₹0.00'} • ₹${dailyAllowance}/day`}
+                  <Text style={styles.drawerBalancePill} numberOfLines={1}>
+                    {privacyBalance ? '₹•••• • ₹•••/day' : `${balance ?? '₹0.00'} • ₹${Math.round(Number.parseFloat(dailyAllowance) || 0)}/day`}
                   </Text>
                 </View>
 
@@ -4551,6 +4563,11 @@ const createStyles = (
   image: {
     width: '100%',
     height: '100%',
+  },
+  imageFallback: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   favBadge: {
     position: 'absolute',

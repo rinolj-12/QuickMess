@@ -14,6 +14,7 @@ import {
   TouchableOpacity,
   useWindowDimensions,
   View,
+  type ViewStyle,
 } from 'react-native';
 import { Stack, useFocusEffect, useNavigation } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -50,7 +51,6 @@ import {
   checkForUpdates,
   CURRENT_APP_VERSION,
   formatApkSize,
-  GITHUB_REPO,
   type UpdateCheckResult,
 } from '../utils/updateChecker';
 import { exportBackupJson, validateAndRestoreBackup } from '../utils/backup';
@@ -96,12 +96,14 @@ import {
   openInstallUnknownAppsSettings,
 } from '../../modules/quickmess-native';
 
-type SettingsSubPage = 'appearance' | 'filters' | 'updates' | null;
+type SettingsSubPage = 'appearance' | 'motion' | 'home' | 'updates' | 'help' | null;
 
 const SUBPAGE_TITLES: Record<Exclude<SettingsSubPage, null>, string> = {
-  appearance: 'Appearance & Display',
-  filters: 'Home Filter Chips',
-  updates: 'Backup & Updates',
+  appearance: 'Appearance',
+  motion: 'Motion & Vibration',
+  home: 'Home & QR Pass',
+  updates: 'Updates & Backup',
+  help: 'Help & Demo',
 };
 
 const THEME_OPTIONS: Array<{
@@ -113,6 +115,50 @@ const THEME_OPTIONS: Array<{
   { id: 'light', label: 'Light', icon: 'sunny-outline' },
   { id: 'dark', label: 'Dark', icon: 'moon-outline' },
 ];
+
+function HubRow({
+  icon,
+  iconColor,
+  badgeStyle,
+  title,
+  sub,
+  styles,
+  chevronColor,
+  onPress,
+}: {
+  icon: React.ComponentProps<typeof Ionicons>['name'];
+  iconColor: string;
+  badgeStyle: ViewStyle;
+  title: string;
+  sub: string;
+  styles: ReturnType<typeof createStyles>;
+  chevronColor: string;
+  onPress: () => void;
+}) {
+  return (
+    <ScalePressable
+      haptic="none"
+      pressedScale={0.985}
+      style={styles.row}
+      onPress={() => {
+        hapticTap();
+        onPress();
+      }}
+      accessibilityRole="button"
+    >
+      <View style={[styles.rowIconBox, badgeStyle]}>
+        <Ionicons name={icon} size={18} color={iconColor} />
+      </View>
+      <View style={styles.rowTextWrap}>
+        <Text style={styles.rowTitle}>{title}</Text>
+        <Text style={styles.rowSub} numberOfLines={1}>
+          {sub}
+        </Text>
+      </View>
+      <Ionicons name="chevron-forward" size={18} color={chevronColor} />
+    </ScalePressable>
+  );
+}
 
 export default function SettingsScreen() {
   const {
@@ -631,6 +677,9 @@ export default function SettingsScreen() {
       : ACCENT_PRESETS.find((p) => p.id === accentMode)?.label ?? 'Orange';
   const themeSummaryLabel =
     themeMode === 'light' ? 'Light' : amoledDark ? 'AMOLED' : 'Dark';
+  const motionSummaryLabel = `${
+    reduceMotion ? 'Reduced motion' : visualEffects === 'full' ? 'Full effects' : 'Balanced effects'
+  } • Vibration ${hapticsEnabled ? `${Math.round(hapticsIntensity * 100)}%` : 'off'}`;
   const activeFilterCount = customFilters.filter((c) => c.enabled).length;
 
   return (
@@ -707,9 +756,22 @@ export default function SettingsScreen() {
               </View>
               <View style={styles.hubProfileInfo}>
                 <View style={styles.hubProfileTopRow}>
-                  <Text style={styles.hubProfileName} numberOfLines={1}>
-                    {effectiveDisplayName}
-                  </Text>
+                  <ScalePressable
+                    style={styles.hubNameBtn}
+                    pressedScale={0.975}
+                    onPress={() => {
+                      setNicknameDraft(nickname);
+                      setShowNicknameModal(true);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit nickname, currently ${effectiveDisplayName}`}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 4 }}
+                  >
+                    <Text style={styles.hubProfileName} numberOfLines={1}>
+                      {effectiveDisplayName}
+                    </Text>
+                    <Ionicons name="pencil" size={13} color={colors.textMuted} />
+                  </ScalePressable>
                   <ScalePressable
                     style={styles.switchAccountPill}
                     onPress={() => {
@@ -724,7 +786,6 @@ export default function SettingsScreen() {
                     <Ionicons name="swap-horizontal" size={13} color={colors.accent} />
                     <Text style={styles.switchAccountPillText}>Switch</Text>
                   </ScalePressable>
-                  <Text style={styles.hubVersionBadge}>v{CURRENT_APP_VERSION}</Text>
                 </View>
                 <Text style={styles.hubProfileSub} numberOfLines={1}>
                   {activeRegNo
@@ -736,123 +797,73 @@ export default function SettingsScreen() {
               </View>
             </View>
 
-            {/* Hub Navigation Rows */}
             <Text style={styles.sectionHeader}>Preferences</Text>
             <View style={styles.card}>
-              <ScalePressable
-                haptic="none"
-                style={styles.row}
-                onPress={() => {
-                  hapticTap();
-                  openSubPage('appearance');
-                }}
-              >
-                <View style={[styles.rowIconBox, styles.badgeIndigo]}>
-                  <Ionicons name="color-palette-outline" size={18} color={isDark ? '#818CF8' : '#4F46E5'} />
-                </View>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>Appearance &amp; Display</Text>
-                  <Text style={styles.rowSub} numberOfLines={1}>
-                    {effectiveDisplayName} • {themeSummaryLabel} • {activeAccentLabel}
-                  </Text>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-              </ScalePressable>
+              <HubRow
+                icon="color-palette-outline"
+                iconColor={isDark ? '#818CF8' : '#4F46E5'}
+                badgeStyle={styles.badgeIndigo}
+                title="Appearance"
+                sub={`${themeSummaryLabel} • ${activeAccentLabel}`}
+                styles={styles}
+                chevronColor={colors.textMuted}
+                onPress={() => openSubPage('appearance')}
+              />
 
               <View style={styles.divider} />
 
-              <ScalePressable
-                haptic="none"
-                style={styles.row}
-                onPress={() => {
-                  hapticTap();
-                  openSubPage('filters');
-                }}
-              >
-                <View style={[styles.rowIconBox, styles.badgeEmerald]}>
-                  <Ionicons name="funnel-outline" size={18} color={isDark ? '#34D399' : '#059669'} />
-                </View>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>Home Filter Chips</Text>
-                  <Text style={styles.rowSub} numberOfLines={1}>
-                    {activeFilterCount} active ({customFilters.map((c) => c.label).join(', ')})
-                  </Text>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-              </ScalePressable>
+              <HubRow
+                icon="sparkles-outline"
+                iconColor={isDark ? '#A78BFA' : '#7C3AED'}
+                badgeStyle={styles.badgeViolet}
+                title="Motion & Vibration"
+                sub={motionSummaryLabel}
+                styles={styles}
+                chevronColor={colors.textMuted}
+                onPress={() => openSubPage('motion')}
+              />
 
               <View style={styles.divider} />
 
-              <ScalePressable
-                haptic="none"
-                style={styles.row}
-                onPress={() => {
-                  hapticTap();
-                  openSubPage('updates');
-                }}
-              >
-                <View style={[styles.rowIconBox, styles.badgeViolet]}>
-                  <Ionicons name="cloud-download-outline" size={18} color={isDark ? '#A78BFA' : '#7C3AED'} />
-                </View>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>Backup &amp; Updates</Text>
-                  <Text style={styles.rowSub} numberOfLines={1}>
-                    {updateResult?.status === 'update-available'
-                      ? `Update v${updateResult.latestVersion} available`
-                      : `Backup & Restore • v${CURRENT_APP_VERSION}`}
-                  </Text>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-              </ScalePressable>
+              <HubRow
+                icon="funnel-outline"
+                iconColor={isDark ? '#34D399' : '#059669'}
+                badgeStyle={styles.badgeEmerald}
+                title="Home & QR Pass"
+                sub={`${activeFilterCount} ${activeFilterCount === 1 ? 'filter' : 'filters'} • Auto-brightness ${autoBrightness ? 'on' : 'off'}`}
+                styles={styles}
+                chevronColor={colors.textMuted}
+                onPress={() => openSubPage('home')}
+              />
             </View>
 
-            <Text style={styles.sectionHeader}>Diagnostics</Text>
+            <Text style={styles.sectionHeader}>App</Text>
             <View style={styles.card}>
-              <ScalePressable
-                haptic="none"
-                style={styles.row}
-                onPress={() => {
-                  hapticTap();
-                  setReportIssueVisible(true);
-                }}
-                accessibilityLabel="Report crash or lag"
-              >
-                <View style={styles.rowIconBox}>
-                  <Ionicons name="speedometer-outline" size={18} color={colors.textSecondary} />
-                </View>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>Report Crash or Lag</Text>
-                  <Text style={styles.rowSub} numberOfLines={1}>
-                    Send FPS telemetry &amp; sanitized logs to GitHub Issues
-                  </Text>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-              </ScalePressable>
+              <HubRow
+                icon="cloud-download-outline"
+                iconColor={isDark ? '#38BDF8' : '#0284C7'}
+                badgeStyle={styles.badgeSky}
+                title="Updates & Backup"
+                sub={updateResult?.status === 'update-available'
+                  ? `Version ${updateResult.latestVersion} is available`
+                  : `Installed: v${CURRENT_APP_VERSION}`}
+                styles={styles}
+                chevronColor={colors.textMuted}
+                onPress={() => openSubPage('updates')}
+              />
 
               <View style={styles.divider} />
 
-              <ScalePressable
-                haptic="none"
-                style={styles.row}
-                onPress={() => void handleShareDiagnosticReport()}
-                disabled={sharingDiag}
-                accessibilityLabel="Copy or share diagnostic report"
-              >
-                <View style={styles.rowIconBox}>
-                  {sharingDiag ? (
-                    <ActivityIndicator size="small" color={colors.accent} />
-                  ) : (
-                    <Ionicons name="bug-outline" size={18} color={colors.textSecondary} />
-                  )}
-                </View>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>Copy / Share Diagnostic Report</Text>
-                  <Text style={styles.rowSub} numberOfLines={1}>
-                    Sanitized device info &amp; recent crash logs (no credentials)
-                  </Text>
-                </View>
-                <Ionicons name="share-outline" size={18} color={colors.textMuted} />
-              </ScalePressable>
+              <HubRow
+                icon="help-buoy-outline"
+                iconColor={isDark ? '#FB7185' : '#E11D48'}
+                badgeStyle={styles.badgeRose}
+                title="Help & Demo"
+                sub={demoMode ? 'Demo Mode is on' : 'Report a problem or try Demo Mode'}
+                styles={styles}
+                chevronColor={colors.textMuted}
+                onPress={() => openSubPage('help')}
+              />
             </View>
 
             <View style={styles.footer}>
@@ -888,30 +899,9 @@ export default function SettingsScreen() {
           >
             <ScrollView style={styles.container} contentContainerStyle={styles.content}>
               {renderedSubPage === 'appearance' ? (
-                <View>
-            <Text style={styles.sectionHeader}>Profile &amp; Appearance</Text>
+          <View>
+            <Text style={styles.sectionHeader}>Theme</Text>
             <View style={styles.card}>
-              <ScalePressable
-                style={styles.row}
-                onPress={() => {
-                  setNicknameDraft(nickname);
-                  setShowNicknameModal(true);
-                }}
-              >
-                <View style={styles.rowIconBox}>
-                  <Ionicons name="person-outline" size={18} color={colors.textSecondary} />
-                </View>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>Display Nickname</Text>
-                  <Text style={styles.rowSub}>
-                    {nickname ? nickname : `Using ID name (${firstSessionName})`}
-                  </Text>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-              </ScalePressable>
-
-              <View style={styles.divider} />
-
               <View style={styles.blockRow}>
                 <View style={styles.blockHeader}>
                   <View style={styles.rowIconBox}>
@@ -975,11 +965,11 @@ export default function SettingsScreen() {
                   <Ionicons name="contrast-outline" size={18} color={colors.textSecondary} />
                 </View>
                 <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>AMOLED Pure Black</Text>
+                  <Text style={styles.rowTitle}>Pure Black</Text>
                   <Text style={styles.rowSub}>
                     {themeMode === 'light'
                       ? 'Applies in dark mode'
-                      : 'Use true #000000 black surfaces in dark mode'}
+                      : 'True black backgrounds, saves power on OLED'}
                   </Text>
                 </View>
                 <CustomSwitch
@@ -991,77 +981,9 @@ export default function SettingsScreen() {
                   isDark={isDark}
                 />
               </View>
-
-              <View style={styles.divider} />
-
-              <View style={styles.row}>
-                <View style={styles.rowIconBox}>
-                  <Ionicons name="accessibility-outline" size={18} color={colors.textSecondary} />
-                </View>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>Reduce Motion</Text>
-                  <Text style={styles.rowSub}>
-                    Disables Ferris scroll, Jelly bounce, shimmer &amp; ticket sheen
-                  </Text>
-                </View>
-                <CustomSwitch
-                  value={reduceMotion}
-                  onValueChange={(val) => {
-                    void setReduceMotion(val);
-                  }}
-                  isDark={isDark}
-                />
-              </View>
-
-              <View style={styles.divider} />
-
-              <View style={styles.blockRow}>
-                <View style={styles.blockHeader}>
-                  <View style={styles.rowIconBox}>
-                    <Ionicons name="sparkles-outline" size={18} color={colors.textSecondary} />
-                  </View>
-                  <View style={styles.rowTextWrap}>
-                    <Text style={styles.rowTitle}>Visual Effects</Text>
-                    <Text style={styles.rowSub}>
-                      Balanced disables scroll-curve effects and heavy shadows for smoother 120Hz scrolling on mid-range phones.
-                    </Text>
-                  </View>
-                </View>
-                <View style={styles.themeSegment}>
-                  {(
-                    [
-                      { id: 'full', label: 'Full' },
-                      { id: 'balanced', label: 'Balanced' },
-                    ] as const satisfies readonly { id: VisualEffectsMode; label: string }[]
-                  ).map((opt) => {
-                    const active = visualEffects === opt.id;
-                    return (
-                      <ScalePressable
-                        haptic="none"
-                        key={opt.id}
-                        style={[styles.themeSegmentBtn, active && styles.themeSegmentBtnActive]}
-                        onPress={() => {
-                          hapticTap();
-                          void setVisualEffects(opt.id);
-                        }}
-                      >
-                        <Text
-                          style={[
-                            styles.themeSegmentText,
-                            active && styles.themeSegmentTextActive,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {opt.label}
-                        </Text>
-                      </ScalePressable>
-                    );
-                  })}
-                </View>
-              </View>
-
-              <View style={styles.divider} />
-
+            </View>
+            <Text style={styles.sectionHeader}>Color</Text>
+            <View style={styles.card}>
               {/* Wrapped non-clipping Accent Color chips */}
               <View style={styles.blockRow}>
                 <View style={styles.blockHeader}>
@@ -1147,33 +1069,87 @@ export default function SettingsScreen() {
                   })}
                 </View>
               </View>
-
-              <View style={styles.divider} />
-
-              <View style={styles.row}>
-                <View style={styles.rowIconBox}>
-                  <Ionicons name="qr-code-outline" size={18} color={colors.textSecondary} />
+            </View>
+          </View>
+        ) : renderedSubPage === 'motion' ? (
+          <View>
+            <Text style={styles.sectionHeader}>Motion</Text>
+            <View style={styles.card}>
+              <View style={styles.blockRow}>
+                <View style={styles.blockHeader}>
+                  <View style={styles.rowIconBox}>
+                    <Ionicons name="sparkles-outline" size={18} color={colors.textSecondary} />
+                  </View>
+                  <View style={styles.rowTextWrap}>
+                    <Text style={styles.rowTitle}>Visual Effects</Text>
+                    <Text style={styles.rowSub}>
+                      Balanced turns off the scroll curve and shimmer on slower phones.
+                    </Text>
+                  </View>
                 </View>
-                <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>Smart QR Auto-Brightness</Text>
-                  <Text style={styles.rowSub}>Boost screen brightness when viewing QR codes</Text>
+                <View style={styles.themeSegment}>
+                  {(
+                    [
+                      { id: 'full', label: 'Full' },
+                      { id: 'balanced', label: 'Balanced' },
+                    ] as const satisfies readonly { id: VisualEffectsMode; label: string }[]
+                  ).map((opt) => {
+                    const active = visualEffects === opt.id;
+                    return (
+                      <ScalePressable
+                        haptic="none"
+                        key={opt.id}
+                        style={[styles.themeSegmentBtn, active && styles.themeSegmentBtnActive]}
+                        onPress={() => {
+                          hapticTap();
+                          void setVisualEffects(opt.id);
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.themeSegmentText,
+                            active && styles.themeSegmentTextActive,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {opt.label}
+                        </Text>
+                      </ScalePressable>
+                    );
+                  })}
                 </View>
-                <CustomSwitch
-                  value={autoBrightness}
-                  onValueChange={(val) => void handleToggleBrightness(val)}
-                  isDark={isDark}
-                />
               </View>
 
               <View style={styles.divider} />
 
               <View style={styles.row}>
                 <View style={styles.rowIconBox}>
+                  <Ionicons name="accessibility-outline" size={18} color={colors.textSecondary} />
+                </View>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowTitle}>Reduce Motion</Text>
+                  <Text style={styles.rowSub}>
+                    Replaces movement with simple fades
+                  </Text>
+                </View>
+                <CustomSwitch
+                  value={reduceMotion}
+                  onValueChange={(val) => {
+                    void setReduceMotion(val);
+                  }}
+                  isDark={isDark}
+                />
+              </View>
+            </View>
+            <Text style={styles.sectionHeader}>Vibration</Text>
+            <View style={styles.card}>
+              <View style={styles.row}>
+                <View style={styles.rowIconBox}>
                   <Ionicons name="phone-portrait-outline" size={18} color={colors.textSecondary} />
                 </View>
                 <View style={styles.rowTextWrap}>
                   <Text style={styles.rowTitle}>Haptic Feedback</Text>
-                  <Text style={styles.rowSub}>Subtle vibration on key taps &amp; actions</Text>
+                  <Text style={styles.rowSub}>Vibrate on taps and actions</Text>
                 </View>
                 <CustomSwitch
                   value={hapticsEnabled}
@@ -1194,7 +1170,7 @@ export default function SettingsScreen() {
                     <Text style={styles.rowTitle}>Vibration Intensity</Text>
                     <Text style={styles.rowSub}>
                       {hapticsEnabled
-                        ? 'Full LRA headroom across taps & gestures'
+                        ? 'Drag to feel each level'
                         : 'Enable Haptic Feedback to adjust'}
                     </Text>
                   </View>
@@ -1223,9 +1199,9 @@ export default function SettingsScreen() {
               </View>
             </View>
           </View>
-        ) : renderedSubPage === 'filters' ? (
+        ) : renderedSubPage === 'home' ? (
           <View>
-            <Text style={styles.sectionHeader}>Home Filter Chips</Text>
+            <Text style={styles.sectionHeader}>Filter Chips</Text>
             <View style={styles.card}>
               {customFilters.map((chip, idx) => {
                 const isDefault = chip.id === 'juices';
@@ -1287,26 +1263,27 @@ export default function SettingsScreen() {
                 <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
               </ScalePressable>
             </View>
-          </View>
-        ) : (
-          <View>
-            <Text style={styles.sectionHeader}>Data &amp; Backup</Text>
+            <Text style={styles.sectionHeader}>QR Pass</Text>
             <View style={styles.card}>
-              <ScalePressable style={styles.row} onPress={() => setShowBackupModal(true)}>
+              <View style={styles.row}>
                 <View style={styles.rowIconBox}>
-                  <Ionicons name="archive-outline" size={18} color={colors.textSecondary} />
+                  <Ionicons name="qr-code-outline" size={18} color={colors.textSecondary} />
                 </View>
                 <View style={styles.rowTextWrap}>
-                  <Text style={styles.rowTitle}>Backup &amp; Restore</Text>
-                  <Text style={styles.rowSub}>
-                    Export or import preferences &amp; presets (no credentials)
-                  </Text>
+                  <Text style={styles.rowTitle}>Auto-Brightness</Text>
+                  <Text style={styles.rowSub}>Brighten the screen while a QR code is open</Text>
                 </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
-              </ScalePressable>
+                <CustomSwitch
+                  value={autoBrightness}
+                  onValueChange={(val) => void handleToggleBrightness(val)}
+                  isDark={isDark}
+                />
+              </View>
             </View>
-
-            <Text style={styles.sectionHeader}>App Updates</Text>
+          </View>
+        ) : renderedSubPage === 'updates' ? (
+          <View>
+            <Text style={styles.sectionHeader}>Updates</Text>
             <View style={styles.card}>
               <ScalePressable
                 haptic="none"
@@ -1328,10 +1305,10 @@ export default function SettingsScreen() {
                 <View style={styles.rowTextWrap}>
                   <Text style={styles.rowTitle}>Check for Updates</Text>
                   <Text style={styles.rowSub}>
-                    GitHub Releases ({GITHUB_REPO})
+                    Installed: v{CURRENT_APP_VERSION}
                   </Text>
                 </View>
-                <Text style={styles.versionTag}>v{CURRENT_APP_VERSION}</Text>
+                <Ionicons name="refresh" size={17} color={colors.textMuted} />
               </ScalePressable>
 
               {updateResult && (
@@ -1411,7 +1388,75 @@ export default function SettingsScreen() {
               )}
             </View>
 
-            <Text style={styles.sectionHeader}>Developer / Sandbox</Text>
+
+            <Text style={styles.sectionHeader}>Backup</Text>
+            <View style={styles.card}>
+              <ScalePressable style={styles.row} onPress={() => setShowBackupModal(true)}>
+                <View style={styles.rowIconBox}>
+                  <Ionicons name="archive-outline" size={18} color={colors.textSecondary} />
+                </View>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowTitle}>Backup &amp; Restore</Text>
+                  <Text style={styles.rowSub}>
+                    Save or restore your preferences. Never includes your PIN.
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+              </ScalePressable>
+            </View>
+          </View>
+        ) : (
+          <View>
+            <Text style={styles.sectionHeader}>Report a Problem</Text>
+            <View style={styles.card}>
+              <ScalePressable
+                haptic="none"
+                style={styles.row}
+                onPress={() => {
+                  hapticTap();
+                  setReportIssueVisible(true);
+                }}
+                accessibilityLabel="Report crash or lag"
+              >
+                <View style={styles.rowIconBox}>
+                  <Ionicons name="speedometer-outline" size={18} color={colors.textSecondary} />
+                </View>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowTitle}>Report Crash or Lag</Text>
+                  <Text style={styles.rowSub} numberOfLines={1}>
+                    Send a short speed test and recent logs
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+              </ScalePressable>
+
+              <View style={styles.divider} />
+
+              <ScalePressable
+                haptic="none"
+                style={styles.row}
+                onPress={() => void handleShareDiagnosticReport()}
+                disabled={sharingDiag}
+                accessibilityLabel="Copy or share diagnostic report"
+              >
+                <View style={styles.rowIconBox}>
+                  {sharingDiag ? (
+                    <ActivityIndicator size="small" color={colors.accent} />
+                  ) : (
+                    <Ionicons name="bug-outline" size={18} color={colors.textSecondary} />
+                  )}
+                </View>
+                <View style={styles.rowTextWrap}>
+                  <Text style={styles.rowTitle}>Share Diagnostic Report</Text>
+                  <Text style={styles.rowSub}>
+                    Device info and crash logs, without your login
+                  </Text>
+                </View>
+                <Ionicons name="share-outline" size={18} color={colors.textMuted} />
+              </ScalePressable>
+            </View>
+
+            <Text style={styles.sectionHeader}>Try It Out</Text>
             <View style={styles.card}>
               <View style={styles.row}>
                 <View style={styles.rowIconBox}>
@@ -1424,7 +1469,7 @@ export default function SettingsScreen() {
                 <View style={styles.rowTextWrap}>
                   <Text style={styles.rowTitle}>Demo Mode</Text>
                   <Text style={styles.rowSub}>
-                    Simulate open meal slot, ₹1,500 wallet &amp; QR checkout offline
+                    Explore with a pretend wallet and menu. Nothing is ordered.
                   </Text>
                 </View>
                 <CustomSwitch
@@ -1436,16 +1481,6 @@ export default function SettingsScreen() {
                   isDark={isDark}
                 />
               </View>
-            </View>
-
-            <View style={styles.footer}>
-              <Text style={styles.footerTitle}>QuickMess v{CURRENT_APP_VERSION}</Text>
-              <Text style={styles.footerSub}>
-                Open-source (MIT License) • Unofficial VIT Chennai Proodle client
-              </Text>
-              <Text style={styles.footerSub}>
-                Encrypted credentials • Zero analytics • Built upon FoodParkCC
-              </Text>
             </View>
           </View>
         )}
@@ -1703,20 +1738,18 @@ const createStyles = (colors: AppThemeColors) =>
       justifyContent: 'space-between',
       gap: 8,
     },
+    hubNameBtn: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
     hubProfileName: {
       fontSize: 16,
       fontWeight: '800',
       color: colors.text,
-      flex: 1,
-    },
-    hubVersionBadge: {
-      fontSize: 11,
-      fontWeight: '700',
-      color: colors.textSecondary,
-      backgroundColor: colors.elevated,
-      paddingHorizontal: 8,
-      paddingVertical: 2,
-      borderRadius: 999,
+      flexShrink: 1,
     },
     switchAccountPill: {
       flexDirection: 'row',
@@ -1763,35 +1796,6 @@ const createStyles = (colors: AppThemeColors) =>
       fontSize: 12,
       color: colors.textSecondary,
       marginTop: 1,
-    },
-    healthPillsRow: {
-      flexDirection: 'row',
-      flexWrap: 'wrap',
-      gap: 6,
-      marginTop: 8,
-    },
-    healthPill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 5,
-      paddingHorizontal: 8,
-      paddingVertical: 3,
-      borderRadius: 999,
-    },
-    healthPillOk: {
-      backgroundColor: 'rgba(34, 197, 94, 0.14)',
-    },
-    healthPillWarn: {
-      backgroundColor: 'rgba(245, 158, 11, 0.14)',
-    },
-    healthDot: {
-      width: 6,
-      height: 6,
-      borderRadius: 3,
-    },
-    healthPillText: {
-      fontSize: 11,
-      fontWeight: '700',
     },
     sectionHeader: {
       fontSize: 12,
@@ -1905,6 +1909,12 @@ const createStyles = (colors: AppThemeColors) =>
     badgeAmber: {
       backgroundColor: 'rgba(245, 158, 11, 0.16)',
     },
+    badgeSky: {
+      backgroundColor: 'rgba(14, 165, 233, 0.14)',
+    },
+    badgeRose: {
+      backgroundColor: 'rgba(244, 63, 94, 0.13)',
+    },
     badgeEmerald: {
       backgroundColor: 'rgba(16, 185, 129, 0.16)',
     },
@@ -1970,11 +1980,6 @@ const createStyles = (colors: AppThemeColors) =>
     },
     pillBtnTextOk: {
       color: '#22C55E',
-    },
-    versionTag: {
-      fontSize: 12,
-      fontWeight: '600',
-      color: colors.textSecondary,
     },
     updateStatusCard: {
       padding: 14,

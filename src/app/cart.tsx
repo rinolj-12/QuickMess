@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Image as ExpoImage } from 'expo-image';
 import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -60,6 +61,7 @@ import { ScalePressable } from '../components/ScalePressable';
 import { DemoModeBanner } from '../components/DemoModeBanner';
 import { isDemoMode, useDemoMode } from '../stores/demoStore';
 import { acquireCheckoutLock, releaseCheckoutLock } from '../utils/checkoutLock';
+import { createPendingPaymentStore, type PendingPayment } from '../utils/pendingPaymentCore';
 import { reconcileUncertainOrder } from '../utils/reconcileOrder';
 
 const AnimatedCircle = Reanimated.createAnimatedComponent(Circle);
@@ -136,6 +138,31 @@ let lastSuccessfulOrderGuard: { fingerprint: string; placedAtMs: number } | null
 registerSessionResetListener(() => {
   lastSuccessfulOrderGuard = null;
 });
+
+const pendingPayments = createPendingPaymentStore(AsyncStorage);
+
+/** Asks the server, never the offline cache, whether a payment attempt went through. */
+function checkPaymentOutcome(
+  session: { regNo: string; internalId: string },
+  payment: PendingPayment,
+  initialDelayMs?: number,
+) {
+  return reconcileUncertainOrder({
+    orderNo: payment.orderNo,
+    expectedAmount: payment.amount,
+    balanceBefore: payment.balanceBefore,
+    initialDelayMs,
+    fetchOrderHistory: () =>
+      api.getOrderHistory(session.internalId, undefined, { networkOnly: true }),
+    fetchBalance: async () => {
+      const balRes = await api.getBalance(session.regNo, undefined, { networkOnly: true });
+      if (Array.isArray(balRes) && balRes.length > 0 && balRes[0]?.bal !== undefined) {
+        return Number(balRes[0].bal);
+      }
+      return Number.NaN;
+    },
+  });
+}
 
 function buildCartFingerprint(items: readonly CartItemRecord[]): string {
   return items
@@ -799,8 +826,7 @@ export default function CartScreen() {
     }
 
     setLoading(true);
-    let paymentAttempted = false;
-    let attemptOrderNo = '';
+    let attemptedPayment: PendingPayment | null = null;
     const attemptDate = getInternetDate();
     const balanceBeforeAttempt =
       hasBalance && walletBalance !== null ? walletBalance : Number.NaN;
@@ -818,6 +844,8 @@ export default function CartScreen() {
       const totalSnapshot = cartTotalPrice;
       const remainingSnapshot =
         hasBalance && walletBalance !== null ? walletBalance - totalSnapshot : null;
+
+      void pendingPayments.clear(session.regNo).catch(() => {});
 
       // Fire-and-forget cache sync in background
       Promise.allSettled([
@@ -870,7 +898,6 @@ export default function CartScreen() {
         throw new Error('Failed to generate order ID');
       }
       const orderNo = String(orderData[0].OrderNo || orderData[0].OrderNumber || '');
-      attemptOrderNo = orderNo;
 
       // Step 2: Insert Items Payload
       const insertPayload = {
@@ -920,7 +947,19 @@ export default function CartScreen() {
       }
 
       // Step 3: Single-attempt OnlineWPayment
-      paymentAttempted = true;
+      const payment: PendingPayment = {
+        orderNo,
+        amount: cartTotalPrice,
+        balanceBefore: balanceBeforeAttempt,
+        startedAtMs: Date.now(),
+      };
+      if (!isDemoMode()) {
+        // Saved first so an app kill during payment cannot hide it from the next checkout
+        await pendingPayments
+          .save(session.regNo, payment)
+          .catch((err) => console.warn('Failed to save pending payment', err));
+      }
+      attemptedPayment = payment;
       const paymentPayload = {
         MobileNo: session.internalId,
         OrderNumber: orderNo,
@@ -942,7 +981,7 @@ export default function CartScreen() {
       setShowConfirm(false);
       const detail = e?.message || 'An unexpected error occurred during checkout.';
 
-      if (paymentAttempted && attemptOrderNo) {
+      if (attemptedPayment?.orderNo) {
         openErrorSheet({
           kind: 'verifying',
           title: 'Verifying order status…',
@@ -950,23 +989,12 @@ export default function CartScreen() {
           primaryLabel: 'Verifying…',
         });
 
-        const reconciled = await reconcileUncertainOrder({
-          orderNo: attemptOrderNo,
-          expectedAmount: cartTotalPrice,
-          balanceBefore: balanceBeforeAttempt,
-          fetchOrderHistory: () => api.getOrderHistory(session.internalId),
-          fetchBalance: async () => {
-            const balRes = await api.getBalance(session.regNo);
-            if (Array.isArray(balRes) && balRes.length > 0 && balRes[0]?.bal !== undefined) {
-              return Number(balRes[0].bal);
-            }
-            return Number.NaN;
-          },
-        });
+        const reconciled = await checkPaymentOutcome(session, attemptedPayment);
 
         if (reconciled.outcome === 'CONFIRMED') {
-          finalizeSuccessfulOrder(attemptOrderNo);
+          finalizeSuccessfulOrder(attemptedPayment.orderNo);
         } else if (reconciled.outcome === 'FAILED_SAFE_RETRY') {
+          await pendingPayments.clear(session.regNo).catch(() => {});
           openErrorSheet({
             kind: 'retryable_error',
             title: 'Order Failed',
@@ -994,7 +1022,7 @@ export default function CartScreen() {
             secondaryLabel: 'Dismiss',
           });
         }
-      } else if (paymentAttempted) {
+      } else if (attemptedPayment) {
         openErrorSheet({
           kind: 'needs_check',
           title: 'Order Status Unclear',
@@ -1044,8 +1072,72 @@ export default function CartScreen() {
     });
   }, [router, showDialog]);
 
-  const handlePayPillPress = useCallback(() => {
+  /** Settles a payment left unresolved by an earlier checkout. Returns true when it is safe to order. */
+  const settlePendingPayment = useCallback(async (): Promise<boolean> => {
+    if (isDemoMode()) return true;
+    const session = getSession();
+    const pending = await pendingPayments.load(session.regNo);
+    if (!pending) return true;
+
+    openErrorSheet({
+      kind: 'verifying',
+      title: 'Checking your last order…',
+      message: `Order #${pending.orderNo} was never confirmed. Checking whether it went through before you order again.`,
+      primaryLabel: 'Verifying…',
+    });
+    const reconciled = await checkPaymentOutcome(session, pending, 0);
+
+    if (reconciled.outcome === 'FAILED_SAFE_RETRY') {
+      await pendingPayments.clear(session.regNo).catch(() => {});
+      closeSheet();
+      return true;
+    }
+
+    if (reconciled.outcome === 'CONFIRMED') {
+      await pendingPayments.clear(session.regNo).catch(() => {});
+      setNeedsBalanceReload(true);
+      openErrorSheet({
+        kind: 'needs_check',
+        title: 'Your Last Order Went Through',
+        message: `Order #${pending.orderNo} was placed and paid. Check Order History before ordering again.`,
+        primaryLabel: 'Check Order History',
+        secondaryLabel: 'Dismiss',
+      });
+      return false;
+    }
+
+    closeSheet();
+    showDialog({
+      title: 'Last Order Still Unclear',
+      message: `${reconciled.reason}. Order #${pending.orderNo} may already be paid, so ordering again could charge you twice.`,
+      tone: 'warning',
+      actions: [
+        {
+          label: 'Order Anyway',
+          variant: 'secondary',
+          onPress: () => {
+            void pendingPayments.clear(session.regNo).catch(() => {});
+            setShowConfirm(true);
+          },
+        },
+        {
+          label: 'Check History',
+          variant: 'primary',
+          onPress: () => router.replace('/history?forceRefresh=1'),
+        },
+      ],
+    });
+    return false;
+  }, [closeSheet, openErrorSheet, router, showDialog]);
+
+  const handlePayPillPress = useCallback(async () => {
     if (isSubmittingRef.current || loading || cartTotalItems === 0) return;
+    isSubmittingRef.current = true;
+    try {
+      if (!(await settlePendingPayment())) return;
+    } finally {
+      isSubmittingRef.current = false;
+    }
     const fp = buildCartFingerprint(cartItems);
     const guard = isDemoMode() ? null : lastSuccessfulOrderGuard;
     if (guard && guard.fingerprint === fp) {
@@ -1070,7 +1162,7 @@ export default function CartScreen() {
     }
     hapticTap();
     setShowConfirm(true);
-  }, [cartItems, cartTotalItems, loading, showDialog]);
+  }, [cartItems, cartTotalItems, loading, settlePendingPayment, showDialog]);
 
   // Option B — Ticket Stamp / Slide-Up Pass Success View
   const cartScrollRef = useRef<ScrollView>(null);
@@ -1585,7 +1677,7 @@ export default function CartScreen() {
                 styles.payPillBtn,
                 (loading || cartTotalItems === 0) && { opacity: 0.7 },
               ]}
-              onPress={handlePayPillPress}
+              onPress={() => void handlePayPillPress()}
               disabled={loading || cartTotalItems === 0}
             >
               {loading ? (

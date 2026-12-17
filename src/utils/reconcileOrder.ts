@@ -73,18 +73,24 @@ function isFailedOrCancelledOrder(order: MappedOrderRecord): boolean {
 async function fetchSnapshot(
   fetchOrderHistory: () => Promise<unknown>,
   fetchBalance: () => Promise<number>,
-): Promise<{ history: unknown; balanceAfter: number; balanceKnown: boolean }> {
+): Promise<{
+  history: unknown;
+  historyKnown: boolean;
+  balanceAfter: number;
+  balanceKnown: boolean;
+}> {
   const [historyRes, balanceRes] = await Promise.allSettled([
     fetchOrderHistory(),
     fetchBalance(),
   ]);
 
-  const history = historyRes.status === 'fulfilled' ? historyRes.value : [];
+  const history = historyRes.status === 'fulfilled' ? historyRes.value : undefined;
   const rawBalance = balanceRes.status === 'fulfilled' ? Number(balanceRes.value) : Number.NaN;
   const balanceKnown = Number.isFinite(rawBalance);
 
   return {
     history,
+    historyKnown: Array.isArray(history),
     balanceAfter: balanceKnown ? rawBalance : Number.NaN,
     balanceKnown,
   };
@@ -124,7 +130,9 @@ function evaluateMatch(
  *
  * Financial safety contract:
  * - Only returns FAILED_SAFE_RETRY when the server confirms failure/absence AND balance is unchanged.
- * - Returns NEEDS_CHECK whenever the wallet was debited without a confirmed receipt or balance is unreadable.
+ * - Returns NEEDS_CHECK whenever the wallet was debited without a confirmed receipt, or when
+ *   Order History or the balance could not be read.
+ * - `fetchOrderHistory` and `fetchBalance` must reject when offline, never return cached data.
  */
 export async function reconcileUncertainOrder(
   params: ReconcileOrderParams,
@@ -184,7 +192,7 @@ export async function reconcileUncertainOrder(
     return { outcome: 'NEEDS_CHECK', reason: 'Order status is still pending on server' };
   }
 
-  if (!second.balanceKnown || !hasValidBaseline) {
+  if (!second.historyKnown || !second.balanceKnown || !hasValidBaseline) {
     return {
       outcome: 'NEEDS_CHECK',
       reason: 'Could not verify order status or wallet balance',

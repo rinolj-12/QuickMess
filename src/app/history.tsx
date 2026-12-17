@@ -26,6 +26,7 @@ import { api, getBrightnessPref, getSession } from '../utils/api';
 import { ordersStore } from '../utils/ordersStore';
 import { isActiveOrder, isOrderFromTodayIST, isSuccessOrderStatus, isUnredeemedOrderStatus } from '../utils/orderUtils';
 import { toDisplayTitleCase } from '../utils/displayFormat';
+import { FERRIS_REST, ferrisCardStyle } from '../utils/ferrisMotion';
 import { useAppTheme, type AppThemeColors } from '../utils/ThemeContext';
 import { inferMealSlot, parseOrderDate } from '../utils/insights';
 import { groupOrdersByDate, type OrderDateSection } from '../utils/orderGrouping';
@@ -120,41 +121,20 @@ const FerrisOrderCard = React.memo(function FerrisOrderCard({
   const cellLayout = useContext(CellLayoutContext);
   const ferrisStyle = useAnimatedStyle(() => {
     const flatListH = viewportHeightVal.value;
-    if (reduceMotion || !ferrisEnabledVal.value || flatListH <= 0) {
-      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
-    }
+    if (reduceMotion || !ferrisEnabledVal.value || flatListH <= 0) return FERRIS_REST;
     const hasMeasuredCell =
       cellLayout &&
       cellLayout.cellY.value >= 0 &&
       cellLayout.cellIndex.value === index;
-    const exactCardH =
+    const cardHeight =
       hasMeasuredCell && cellLayout.cellH.value > 12
         ? cellLayout.cellH.value - 10
         : estimatedHeight;
-    const cellY = hasMeasuredCell
+    const cardTop = hasMeasuredCell
       ? cellLayout.cellY.value
       : 10 + index * (estimatedHeight + 10);
-    const scrollY = scrollYVal.value;
-    if (cellY + exactCardH < scrollY - 40 || cellY > scrollY + flatListH + 40) {
-      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
-    }
-    const cardCenterY = cellY + exactCardH * 0.5 - scrollY;
-    const visibleTop = 10;
-    const visibleBottom = Math.max(visibleTop + 120, flatListH - 16);
-    const viewCenter = (visibleTop + visibleBottom) * 0.5;
-    const halfSpan = Math.max(120, (visibleBottom - visibleTop) * 0.5);
-    const norm = Math.min(1, Math.abs(cardCenterY - viewCenter) / halfSpan);
-    if (norm <= 0.65) {
-      return { opacity: 1, transform: [{ scale: 1 }, { translateY: 0 }] };
-    }
-    const edge = (norm - 0.65) / 0.35;
-    const scale = interpolate(edge, [0, 1], [1, 0.90], Extrapolation.CLAMP);
-    const opacity = interpolate(edge, [0, 1], [1, 0.72], Extrapolation.CLAMP);
-    const ty = (cardCenterY < viewCenter ? -1 : 1) * edge * edge * 5;
-    return {
-      opacity,
-      transform: [{ scale }, { translateY: ty }],
-    };
+    const visibleBottom = Math.max(130, flatListH - 16);
+    return ferrisCardStyle(cardTop, cardHeight, scrollYVal.value, flatListH, 10, visibleBottom);
   });
 
   return <Reanimated.View style={ferrisStyle}>{children}</Reanimated.View>;
@@ -926,9 +906,9 @@ export default function HistoryScreen() {
     if (toFetch.length === 0) return;
 
     const chunkSize = 5;
+    let updates: Record<string, string> = {};
     for (let i = 0; i < toFetch.length; i += chunkSize) {
       const chunk = toFetch.slice(i, i + chunkSize);
-      const updates: Record<string, string> = {};
       await Promise.allSettled(
         chunk.map(async (ord) => {
           hydratedItemIdsRef.current.add(ord.orderId);
@@ -939,8 +919,14 @@ export default function HistoryScreen() {
           }
         }),
       );
-      if (Object.keys(updates).length > 0) {
-        setItemSummaries((prev) => ({ ...prev, ...updates }));
+      // The visible orders appear at once; the rest arrive in larger batches, because every commit
+      // re-renders the list
+      const batch = i / chunkSize;
+      const isLast = i + chunkSize >= toFetch.length;
+      if (Object.keys(updates).length > 0 && (batch % 4 === 0 || isLast)) {
+        const ready = updates;
+        updates = {};
+        setItemSummaries((prev) => ({ ...prev, ...ready }));
       }
     }
   }, []);
