@@ -1,16 +1,16 @@
 {
   "public": {
-    "latestVersion": "1.2.0",
+    "latestVersion": "1.2.1",
     "minRequiredVersion": "1.0.0",
-    "releaseNotes": "Fixes two cases where an order could be paid for twice, much smoother scrolling, pull-to-refresh keeps your cart, reorganised settings, and new vibrations and animations.",
-    "apkUrl": "https://github.com/rinolj-12/QuickMess/releases/download/v1.2.0/QuickMess-v1.2.0-arm64.apk",
-    "apkSizeBytes": 40059756,
-    "releaseUrl": "https://github.com/rinolj-12/QuickMess/releases/tag/v1.2.0"
+    "releaseNotes": "Fixes Settings showing the wrong version and the app repeatedly offering an update you already installed.",
+    "apkUrl": "https://github.com/rinolj-12/QuickMess/releases/download/v1.2.1/QuickMess-v1.2.1-arm64.apk",
+    "apkSizeBytes": 40059796,
+    "releaseUrl": "https://github.com/rinolj-12/QuickMess/releases/tag/v1.2.1"
   },
   "pro": {
-    "latestVersion": "1.2.0",
+    "latestVersion": "1.2.1",
     "minRequiredVersion": "1.0.0",
-    "releaseNotes": "Important: scheduled runs now start even when Android has closed the app. Also fixes possible double payments, smoother scrolling, and reorganised settings.",
-    "releaseUrl": "https://github.com/rinolj-12/quickmess-private/releases/tag/v1.2.0"
+    "releaseNotes": "Fixes Settings showing the wrong version and the app repeatedly offering an update you already installed.",
+    "releaseUrl": "https://github.com/rinolj-12/quickmess-private/releases/tag/v1.2.1"
   }
 }
