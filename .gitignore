@@ -43,7 +43,8 @@ example
 
 # generated native folders
 /ios
-/android
+# /android is committed: it holds hand-tuned native config (signing, ABI, R8, Pro branding)
+# that `expo prebuild` cannot regenerate. Never run `expo prebuild --clean`.
 modules/*/android/build/
 modules/*/android/.gradle/
 

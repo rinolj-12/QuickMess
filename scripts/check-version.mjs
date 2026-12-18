@@ -167,7 +167,29 @@ if (!/CURRENT_APP_VERSION[^=]*=\s*\n?\s*Application\.nativeApplicationVersion/.t
   fail('src/utils/updateChecker.ts must derive CURRENT_APP_VERSION from Application.nativeApplicationVersion');
 }
 
-// 6. The update manifest (public repo only) must never advertise a version this repo has not reached,
+// 6. The committed native project must take its version from app.json and rebuild the JS bundle
+//    when app.json changes (see android/app/build.gradle).
+const gradle = readRepoFile('android/app/build.gradle');
+if (gradle != null) {
+  const NATIVE_RULES = [
+    [/versionCode\s+appVersionCode\b/, 'must set versionCode from app.json (versionCode appVersionCode)'],
+    [/versionName\s+appVersionName\b/, 'must set versionName from app.json (versionName appVersionName)'],
+    [/inputs\.file\(appJsonFile\)/, 'must register app.json as an input of the JS bundle task'],
+    [/allowDebugSignedRelease/, 'must refuse debug-signed release builds'],
+  ];
+  for (const [re, why] of NATIVE_RULES) {
+    if (!re.test(gradle)) fail(`android/app/build.gradle ${why}`);
+  }
+  if (/versionCode\s+\d+/.test(gradle) || /versionName\s+"/.test(gradle)) {
+    fail('android/app/build.gradle hard-codes versionCode/versionName; bump app.json instead');
+  }
+}
+const gradleProps = readRepoFile('android/gradle.properties');
+if (gradleProps != null && !/^reactNativeArchitectures=arm64-v8a\s*$/m.test(gradleProps)) {
+  fail('android/gradle.properties must keep reactNativeArchitectures=arm64-v8a');
+}
+
+// 7. The update manifest (public repo only) must never advertise a version this repo has not reached,
 //    and its links must point at the advertised version.
 const manifest = readJson('version.json');
 if (manifest && typeof version === 'string') {

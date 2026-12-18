@@ -1,0 +1,4 @@
+<resources>
+  <!-- Android 12+ Material You dynamic wallpaper accent behind the cloche foreground -->
+  <color name="iconBackground">@android:color/system_accent1_200</color>
+</resources>

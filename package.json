@@ -38,6 +38,7 @@
   "devDependencies": {
     "@types/react": "~19.2.2",
     "babel-plugin-transform-remove-console": "^6.9.4",
+    "tsx": "^4.23.16",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -47,6 +48,8 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "check:version": "node scripts/check-version.mjs",
+    "test": "node --import tsx --test $(find src -name '*.test.ts' -not -path '*/node_modules/*' | sort)",
+    "typecheck": "tsc --noEmit",
     "prepare": "git config core.hooksPath .githooks || true"
   },
   "private": true

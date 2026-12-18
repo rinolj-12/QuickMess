@@ -1,0 +1,11 @@
+<resources>
+  <color name="splashscreen_background">#000000</color>
+  <color name="iconBackground">#F97316</color>
+  <color name="colorPrimary">#F97316</color>
+  <color name="icon_bg_orange">#F97316</color>
+  <color name="icon_bg_blue">#3B82F6</color>
+  <color name="icon_bg_emerald">#10B981</color>
+  <color name="icon_bg_rose">#F43F5E</color>
+  <color name="icon_bg_violet">#8B5CF6</color>
+  <color name="icon_bg_mono">#18181B</color>
+</resources>

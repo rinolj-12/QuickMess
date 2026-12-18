@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Scaled & centered inside Android's 66dp adaptive safe zone -->
+    <group
+        android:translateX="16.8"
+        android:translateY="17.4"
+        android:scaleX="0.62"
+        android:scaleY="0.62">
+        <!-- Steam curls -->
+        <path
+            android:pathData="M31,48 C26.5,43.5 26.5,39 31,34.5 C35.5,30 35.5,26.5 31,23.5"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="4.6"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M41,42 C37,38 37,34 41,30 C45,26 45,23 41,20"
+            android:strokeColor="#FFFFFF"
+            android:strokeAlpha="0.92"
+            android:strokeWidth="4.6"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M79,42 C75,38 75,34 79,30 C83,26 83,23 79,20"
+            android:strokeColor="#FFFFFF"
+            android:strokeAlpha="0.92"
+            android:strokeWidth="4.6"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M89,48 C84.5,43.5 84.5,39 89,34.5 C93.5,30 93.5,26.5 89,23.5"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="4.6"
+            android:strokeLineCap="round" />
+
+        <!-- Cloche top knob -->
+        <path
+            android:pathData="M60,34 A7.5,7.5 0 1,1 59.99,34 Z"
+            android:fillColor="#FFFFFF" />
+
+        <!-- Cloche dome with curved highlight cutout using evenOdd fillType -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M25,81 C25,60 40.5,49 60,49 C79.5,49 95,60 95,81 Z" />
+
+        <!-- Base platter -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M22.75,85 L97.25,85 A4.75,4.75 0 0,1 102,89.75 A4.75,4.75 0 0,1 97.25,94.5 L22.75,94.5 A4.75,4.75 0 0,1 18,89.75 A4.75,4.75 0 0,1 22.75,85 Z" />
+    </group>
+</vector>

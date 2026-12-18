@@ -1,4 +1,4 @@
-import { validateCustomFilterChip } from './customFilters';
+import { validateCustomFilterChip } from './customFiltersCore';
 
 export const BACKUP_SCHEMA_VERSION = 1;
 
