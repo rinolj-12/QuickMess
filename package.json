@@ -1,7 +1,7 @@
 {
   "name": "quickmess",
   "main": "expo-router/entry",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "dependencies": {
     "@expo/ui": "~57.0.16",
     "@expo/vector-icons": "^15.1.1",
@@ -45,7 +45,9 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "check:version": "node scripts/check-version.mjs",
+    "prepare": "git config core.hooksPath .githooks || true"
   },
   "private": true
 }

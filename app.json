@@ -2,7 +2,7 @@
   "expo": {
     "name": "QuickMess",
     "slug": "quickmess",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "quickmess",
@@ -12,6 +12,7 @@
     },
     "android": {
       "package": "com.rinol.quickmess",
+      "versionCode": 5,
       "adaptiveIcon": {
         "backgroundColor": "#CBD5E1",
         "foregroundImage": "./assets/images/adaptive-foreground.png",

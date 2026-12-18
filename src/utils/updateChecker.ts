@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Application from 'expo-application';
 import appConfig from '../../app.json';
 
 /**
@@ -12,7 +13,16 @@ const VERSION_JSON_BASE_URL =
 const LAST_AUTO_CHECK_KEY = 'quickmess_last_auto_update_check_ms';
 const SKIPPED_VERSION_KEY = 'quickmess_skipped_update_version';
 
-export const CURRENT_APP_VERSION: string = appConfig.expo.version;
+/**
+ * Version of the APK actually installed on the device (Android `versionName`).
+ *
+ * Read from the native layer first because `app.json` is baked into the JS bundle
+ * at build time, and Gradle can reuse a stale bundle after a version-only bump
+ * (that is how 1.2.0 builds reported "1.1.0"). Falls back to `app.json` on web
+ * or when the native module is unavailable.
+ */
+export const CURRENT_APP_VERSION: string =
+  Application.nativeApplicationVersion?.trim() || appConfig.expo.version;
 
 export type UpdateCheckStatus =
   | 'up-to-date'

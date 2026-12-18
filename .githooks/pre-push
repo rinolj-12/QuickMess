@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Blocks pushes whose app version is inconsistent (see scripts/check-version.mjs).
+# Enabled by `npm install` (the "prepare" script) or manually: git config core.hooksPath .githooks
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+zero="0000000000000000000000000000000000000000"
+status=0
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ -z "${local_sha:-}" || "$local_sha" == "$zero" ]] && continue   # branch/tag deletion
+  commit="${local_sha}^{commit}"
+  case "$remote_ref" in
+    refs/tags/v*)
+      tag_name="${remote_ref#refs/tags/}"
+      node "${repo_root}/scripts/check-version.mjs" --ref "$commit" --tag "$tag_name" || status=1
+      ;;
+    refs/heads/*)
+      node "${repo_root}/scripts/check-version.mjs" --ref "$commit" || status=1
+      ;;
+  esac
+done
+
+if (( status != 0 )); then
+  echo "pre-push: version check failed; nothing was pushed. Fix app.json / package.json and try again." >&2
+fi
+exit "$status"

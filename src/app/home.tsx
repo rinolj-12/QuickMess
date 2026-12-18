@@ -119,7 +119,6 @@ import NetInfo from '@react-native-community/netinfo';
 import { Modal } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as Application from 'expo-application';
 import Svg, { Circle, Defs, LinearGradient as SvgLinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
 import {
   checkForUpdates,
@@ -234,7 +233,7 @@ function getStockStripTheme(stockQty: number, isDark: boolean) {
   };
 }
 
-const APP_VERSION_LABEL = `QuickMess v${Application.nativeApplicationVersion ?? CURRENT_APP_VERSION}`;
+const APP_VERSION_LABEL = `QuickMess v${CURRENT_APP_VERSION}`;
 
 const FerrisAnimatedFlatList = Reanimated.createAnimatedComponent(
   FlatList,

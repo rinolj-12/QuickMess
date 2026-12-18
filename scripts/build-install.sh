@@ -31,7 +31,7 @@ fi
 if (( avail_mb < MIN_AVAIL_MB )); then
   echo "Warning: Only ${avail_mb} MB RAM available (minimum required: ${MIN_AVAIL_MB} MB)." >&2
   echo "Please free some RAM before running the release build to avoid swap thrashing." >&2
-  exit 0
+  exit 1
 fi
 
 echo "Available RAM: ${avail_mb} MB — starting low-RAM release build..."
